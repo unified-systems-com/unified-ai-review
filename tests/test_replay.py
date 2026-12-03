@@ -39,6 +39,18 @@ class FactsCut(unittest.TestCase):
             self.assertEqual(len(f.read()), 1024)
         self.assertIn("REPO FACTS TRUNCATED at 1 KiB of 3000 bytes", replay.seat.read_facts(ctx))
 
+    def test_a_refetch_without_facts_drops_the_earlier_facts(self):
+        ctx = tempfile.mkdtemp()
+        src = os.path.join(ctx, "facts-src.md")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write("fact\n")
+        replay.place_facts(ctx, src, 16)
+        self.assertIn("<<<REPO_FACTS", replay.seat.read_facts(ctx))
+        replay.place_facts(ctx, None, 16)
+        self.assertFalse(os.path.exists(os.path.join(ctx, "facts.md")))
+        self.assertFalse(os.path.exists(os.path.join(ctx, "facts.json")))
+        self.assertEqual(replay.seat.read_facts(ctx), "")
+
     def test_a_small_facts_file_is_whole(self):
         ctx = tempfile.mkdtemp()
         src = os.path.join(ctx, "facts-src.md")
