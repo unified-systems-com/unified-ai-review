@@ -69,6 +69,11 @@ jobs:
     # Only main's reviewed code may hold the keys: a dispatch on any other ref would run that ref's
     # replay.py and seat.py with them.
     if: github.ref == 'refs/heads/main'
+    # The protected environment (Q131): a required reviewer approves each run before the job, and
+    # with it the vendor keys, starts; its branch policy admits main only. Created by the
+    # maintainer's setup script; it must exist before this line lands, or GitHub would create an
+    # unprotected one in its place.
+    environment: replay
     runs-on: ubuntu-latest
     permissions:
       contents: read
