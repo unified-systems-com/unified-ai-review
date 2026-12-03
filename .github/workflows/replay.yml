@@ -66,6 +66,9 @@ concurrency:
 
 jobs:
   replay:
+    # Only main's reviewed code may hold the keys: a dispatch on any other ref would run that ref's
+    # replay.py and seat.py with them.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -82,8 +85,11 @@ jobs:
       FACTS_PATH: ${{ inputs.facts-path }}
       FACTS_MAX_KB: ${{ inputs.facts-max-kb }}
     steps:
-      - name: Refuse refs that are not full commit SHAs
+      - name: Refuse refs that are not full commit SHAs, and names that are not plain
         run: |
+          case "$PACK" in
+            ''|.*|*[!A-Za-z0-9._-]*) echo "::error::pack must be a plain directory name, got '$PACK'."; exit 1 ;;
+          esac
           for v in "$TAP_REF" "$PROMPTS_REF"; do
             case "$v" in
               *[!0-9a-f]*|'') echo "::error::'$v' is not a full commit SHA."; exit 1 ;;
@@ -100,6 +106,7 @@ jobs:
       - name: Check out the harness (replay tool, seat program, cases)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ github.sha }}
           path: harness
           persist-credentials: false
 
@@ -119,6 +126,19 @@ jobs:
           ref: ${{ inputs.prompts-ref }}
           path: prompts
           persist-credentials: false
+
+      - name: Refuse a pack or facts file that is a link or leaves its checkout
+        # A commit at either SHA could carry a symlink pointing at, say, /proc/self/environ; what
+        # the seats are given must be a regular file inside the checkout it was named in.
+        run: |
+          check() {  # $1 = checkout root, $2 = path inside it
+            target="$1/$2"
+            [ -f "$target" ] && [ ! -L "$target" ] || { echo "::error::$target is not a regular file."; exit 1; }
+            real="$(realpath -e -- "$target")"; root="$(realpath -e -- "$1")"
+            case "$real" in "$root"/*) ;; *) echo "::error::$target resolves outside $1."; exit 1 ;; esac
+          }
+          check prompts "packs/$PACK/prompt.md"
+          if [ "$FACTS_PATH" != none ]; then check tap "$FACTS_PATH"; fi
 
       - name: Fetch each case's diff and trusted facts (no vendor calls)
         env:
