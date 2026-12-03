@@ -34,11 +34,9 @@ def run(program, case):
         open(log, "w").close()
         # This interpreter running the stub on a program path the test chose; argument
         # list, no shell. The case env holds only the seat's step variables.
-        proc = subprocess.run(  # nosec B603 # nosemgrep
-            [sys.executable, "-I", STUB, os.path.abspath(program), os.path.join(case, "plan.json"), log],
-            cwd=work, env={"PATH": os.environ.get("PATH", ""), **env},
-            capture_output=True, text=True, check=False,
-        )
+        argv = [sys.executable, "-I", STUB, os.path.abspath(program), os.path.join(case, "plan.json"), log]
+        run_env = {"PATH": os.environ.get("PATH", ""), **env}
+        proc = subprocess.run(argv, cwd=work, env=run_env, capture_output=True, text=True, check=False)  # nosec B603 # nosemgrep
         got = {"exit_code": f"{proc.returncode}\n", "stdout.txt": proc.stdout,
                "requests.jsonl": _read(log)}
         for name in ("section.md", "verdict.json"):
