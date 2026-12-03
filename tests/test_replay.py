@@ -215,5 +215,87 @@ class SpendGuard(unittest.TestCase):
         self.assertIn("unknown seat", str(stop.exception))
 
 
+class Seed(unittest.TestCase):
+    def _record(self, runs, name, sha):
+        os.makedirs(runs, exist_ok=True)
+        with open(os.path.join(runs, name), "w", encoding="utf-8") as f:
+            json.dump({"status": "ok", "request_sha256": sha}, f)
+
+    def test_finished_records_are_copied_and_nothing_else(self):
+        src, work = tempfile.mkdtemp(), tempfile.mkdtemp()
+        runs = os.path.join(src, "pr-1", "runs")
+        good = "openai-" + "a" * 12 + "-1.json"
+        self._record(runs, good, "a" * 64)
+        self._record(runs, "openai-" + "b" * 12 + "-1.json", "c" * 64)   # hash does not match its name
+        self._record(runs, "notes.json", "a" * 64)                         # not a record name
+        open(os.path.join(runs, "xai-" + "d" * 12 + "-1.json.pending"), "w").close()
+        os.symlink("/etc/hostname", os.path.join(runs, "xai-" + "e" * 12 + "-1.json"))
+        self._record(os.path.join(src, "pr-2", "runs"), good, "a" * 64)  # a case not fetched here
+        os.makedirs(os.path.join(work, "pr-1", "inputs"))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            replay.main(["seed", "--from", src, "--work", work])
+        self.assertEqual(os.listdir(os.path.join(work, "pr-1", "runs")), [good])
+        self.assertFalse(os.path.exists(os.path.join(work, "pr-2")))
+        self.assertIn("seeded 1 earlier record(s)", out.getvalue())
+        self.assertIn("skipped 1", out.getvalue())
+
+    def test_an_existing_record_is_not_overwritten(self):
+        src, work = tempfile.mkdtemp(), tempfile.mkdtemp()
+        name = "openai-" + "a" * 12 + "-1.json"
+        self._record(os.path.join(src, "pr-1", "runs"), name, "a" * 64)
+        os.makedirs(os.path.join(work, "pr-1", "inputs"))
+        self._record(os.path.join(work, "pr-1", "runs"), name, "a" * 64 + "-mine")
+        with redirect_stdout(io.StringIO()):
+            replay.main(["seed", "--from", src, "--work", work])
+        with open(os.path.join(work, "pr-1", "runs", name), encoding="utf-8") as f:
+            self.assertTrue(json.load(f)["request_sha256"].endswith("-mine"))
+
+
+class SeatsInParallel(unittest.TestCase):
+    CASE = os.path.join(CASES, "openai_ok_facts")
+
+    def _go(self, call):
+        import shutil
+        work = tempfile.mkdtemp()
+        shutil.copytree(os.path.join(self.CASE, "inputs"), os.path.join(work, "pr-1", "inputs"))
+        saved_call = replay.seat.call_vendor
+        saved = {k: os.environ.get(k) for k in replay.KEY_ENV.values()}
+        replay.seat.call_vendor = call
+        os.environ.update({k: "test" for k in replay.KEY_ENV.values()})
+        try:
+            with redirect_stdout(io.StringIO()):
+                replay.main(["run", "--work", work, "--prompts-dir", os.path.join(self.CASE, "inputs", "prompts"),
+                             "--pack", "security", "--seats", "openai=m,xai=m", "--runs", "1",
+                             "--max-output-tokens", "32000", "--max-calls", "6", "--yes"])
+        finally:
+            replay.seat.call_vendor = saved_call
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        return work
+
+    def test_the_two_seats_are_in_flight_at_once(self):
+        """Each fake call waits for the other seat's call; run one after another, this times out."""
+        import threading
+        meet = threading.Barrier(2, timeout=10)
+
+        def call(url, payload, key):
+            meet.wait()
+            return None  # recorded as no-verdict; the timing is what is under test
+
+        work = self._go(call)
+        self.assertEqual(len(os.listdir(os.path.join(work, "pr-1", "runs"))), 2)
+
+    def test_a_failing_worker_stops_the_run(self):
+        def call(url, payload, key):
+            raise RuntimeError("vendor exploded")
+
+        with self.assertRaises(RuntimeError):
+            self._go(call)
+
+
 if __name__ == "__main__":
     unittest.main()
