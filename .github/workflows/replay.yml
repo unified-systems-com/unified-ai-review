@@ -57,6 +57,10 @@ on:
         description: As the consumer's repo-facts-max-kb. Ignored when facts-path is none.
         type: string
         required: true
+      resume-from:
+        description: Run id of an earlier replay whose recorded runs to reuse (only identical requests match), or the word none.
+        type: string
+        required: true
 
 permissions: {}
 
@@ -77,6 +81,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read  # resume-from: read an earlier run of this workflow and download its artifact
     env:
       TAP_REF: ${{ inputs.tap-ref }}
       PROMPTS_REF: ${{ inputs.prompts-ref }}
@@ -89,6 +94,7 @@ jobs:
       CAP_KB: ${{ inputs.cap-kb }}
       FACTS_PATH: ${{ inputs.facts-path }}
       FACTS_MAX_KB: ${{ inputs.facts-max-kb }}
+      RESUME_FROM: ${{ inputs.resume-from }}
     steps:
       - name: Refuse refs that are not full commit SHAs, and names that are not plain
         run: |
@@ -101,6 +107,10 @@ jobs:
             esac
             [ "${#v}" -eq 40 ] || { echo "::error::'$v' is not a full 40-character commit SHA."; exit 1; }
           done
+          case "$RESUME_FROM" in
+            none) ;;
+            ''|*[!0-9]*) echo "::error::resume-from must be a run id (digits) or none, got '$RESUME_FROM'."; exit 1 ;;
+          esac
           if [ "$FACTS_PATH" != none ]; then
             if ! printf '%s' "$FACTS_PATH" | grep -Eq '^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$' \
                || printf '%s' "$FACTS_PATH" | grep -Eq '(^|/)\.\.(/|$)'; then
@@ -155,6 +165,24 @@ jobs:
             set -- "$@" --facts-file "tap/$FACTS_PATH" --facts-max-kb "$FACTS_MAX_KB"
           fi
           python3 -I harness/replay/replay.py fetch "$@"
+
+      - name: Reuse an earlier run's recorded runs (resume-from; no vendor calls)
+        # A hosted job stops at 6 hours, and a cut-off run still uploads what it recorded.
+        # Only a dispatched run of this same workflow, on main, from and in this repository is
+        # accepted; `seed` then copies only well-formed records, and `run` reuses one only for an
+        # identical request (Q138a, ruled 2026-12-03).
+        if: env.RESUME_FROM != 'none'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          meta="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RESUME_FROM" \
+            --jq '[.path, .event, .head_branch, .head_repository.full_name, .repository.full_name] | @tsv')"
+          want="$(printf '%s\t%s\t%s\t%s\t%s' .github/workflows/replay.yml workflow_dispatch main \
+            "$GITHUB_REPOSITORY" "$GITHUB_REPOSITORY")"
+          [ "$meta" = "$want" ] || { echo "::error::run $RESUME_FROM is not a replay run on main in this repository."; exit 1; }
+          mkdir earlier
+          gh run download "$RESUME_FROM" --repo "$GITHUB_REPOSITORY" --name "replay-$RESUME_FROM" --dir earlier
+          python3 -I harness/replay/replay.py seed --from earlier/work --work work
 
       - name: Call the seats (the plan prints first; refuses above max-calls)
         env:

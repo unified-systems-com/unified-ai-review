@@ -9,11 +9,17 @@ the exact call count before spending and refuses to start without --max-calls an
     # 2. call the seats; keys come from OPENAI_API_KEY / XAI_API_KEY in your environment
     python3 replay/replay.py run --work /tmp/replay --prompts-dir <prompts checkout> \\
         --pack security --seats openai=gpt-6.2-sol,xai=grok-4.7 --runs 3 --max-calls 200 --yes
+    # 2b. resume: copy finished records from an earlier run's work dir, so only the
+    #     missing runs are called (a record is reused only for an identical request)
+    python3 replay/replay.py seed --from /tmp/replay-earlier --work /tmp/replay
     # 3. summarise for a human to confirm
     python3 replay/replay.py score --cases replay/cases.json --work /tmp/replay > baseline.md
 
 Spend is at-least-once: a run is recorded only after its call returns, so a run interrupted
 mid-call is sent again on the next `run` (and says so), and may be billed twice.
+
+Each seat runs in its own worker, so seats call their vendors in parallel; one seat's calls
+stay sequential, so no vendor sees more concurrent requests than before.
 
 Seat input, vendor payloads, retries and completion handling come from seat/seat.py,
 the same code the seats job runs, so a replay sends what production would send.
@@ -31,12 +37,15 @@ come from the PR number only). Vendor keys are read from the environment and nev
 """
 
 import argparse
+import concurrent.futures
 import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess  # nosec B404 - runs git and gh with argument lists, no shell
 import sys
+import threading
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "seat"))
 import seat  # noqa: E402  (the production seat program)
@@ -212,7 +221,26 @@ def run(args):
     for name in seats:
         if not os.environ.get(KEY_ENV[name]):
             raise SystemExit(f"{KEY_ENV[name]} is not set")
-    for c, d, name, model, url, payload, i in plan:
+    by_seat = {name: [p for p in plan if p[2] == name] for name in seats}
+    # One worker per seat: the seats call different vendors, so they run side by side, and
+    # each seat's own calls stay one at a time (Q138b, ruled 2026-12-03).
+    # A failing seat stops the other one before its next call, so a broken run does not keep
+    # spending on the healthy vendor; a call already in flight finishes and is recorded.
+    stop = threading.Event()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(by_seat)) as pool:
+        futures = [pool.submit(_run_seat, items, args.pack, stop) for items in by_seat.values()]
+        for done in concurrent.futures.as_completed(futures):
+            if done.exception() is not None:
+                stop.set()
+        for done in futures:
+            done.result()  # re-raise the failure, so the run ends red and never silently
+
+
+def _run_seat(items, pack, stop):
+    for c, d, name, model, url, payload, i in items:
+        if stop.is_set():
+            print(f"{name}: stopping, another seat failed", flush=True)
+            return
         out = run_path(d, name, url, payload, i)
         if os.path.exists(out):
             continue  # a recorded run is never sent again
@@ -220,11 +248,11 @@ def run(args):
         if os.path.exists(pending):
             # Interrupted while this call was in flight: the vendor may already have
             # billed it. Say so; the call is made again (at-least-once, not exactly-once).
-            print(f"{c} {name} run {i}: interrupted earlier mid-call; re-sending (may be billed twice)")
+            print(f"{c} {name} run {i}: interrupted earlier mid-call; re-sending (may be billed twice)", flush=True)
         os.makedirs(os.path.dirname(out), exist_ok=True)
         open(pending, "w").close()
         resp = seat.call_vendor(url, payload, os.environ[KEY_ENV[name]])
-        record = {"seat": name, "model": model, "run": i, "pack": args.pack,
+        record = {"seat": name, "model": model, "run": i, "pack": pack,
                   "request_sha256": request_key(url, payload)}
         if resp is None:
             record.update(status="no-verdict", text="")
@@ -238,7 +266,50 @@ def run(args):
             json.dump(record, f, indent=2)
         os.replace(out + ".tmp", out)
         os.remove(pending)
-        print(f"{c} {name} run {i}: {record['status']}")
+        print(f"{c} {name} run {i}: {record['status']}", flush=True)
+
+
+RECORD_NAME = re.compile(r"^([a-z]+)-([0-9a-f]{12})-([0-9]+)\.json$")
+CASE_NAME = re.compile(r"^pr-[0-9]+$")
+
+
+def seed(args):
+    """Copy finished run records from an earlier work dir into this one (Q138a, ruled 2026-12-03).
+
+    Only a regular file named like a record, holding JSON whose request_sha256 starts with the
+    name's hash, and only into a case this work dir already fetched; nothing is overwritten.
+    `run` then reuses a record only when its request is identical, so a seeded record of a
+    different model, prompt or input is simply never matched.
+    """
+    copied = skipped = 0
+    for c in sorted(os.listdir(args.src)):
+        src_runs = os.path.join(args.src, c, "runs")
+        if not CASE_NAME.match(c) or os.path.islink(os.path.join(args.src, c)) or not os.path.isdir(src_runs):
+            continue
+        if not os.path.isdir(os.path.join(args.work, c, "inputs")):
+            print(f"{c}: not fetched in {args.work}; its earlier records are not copied")
+            continue
+        dst_runs = os.path.join(args.work, c, "runs")
+        os.makedirs(dst_runs, exist_ok=True)
+        for name in sorted(os.listdir(src_runs)):
+            src = os.path.join(src_runs, name)
+            m = RECORD_NAME.match(name)
+            if not m or os.path.islink(src) or not os.path.isfile(src):
+                continue
+            try:
+                with open(src, encoding="utf-8") as f:
+                    record = json.load(f)
+            except (OSError, ValueError):
+                record = None
+            if not isinstance(record, dict) or not str(record.get("request_sha256", "")).startswith(m.group(2)):
+                skipped += 1
+                continue
+            dst = os.path.join(dst_runs, name)
+            if os.path.exists(dst):
+                continue
+            shutil.copyfile(src, dst)
+            copied += 1
+    print(f"seeded {copied} earlier record(s) into {args.work}; skipped {skipped} that did not check out")
 
 
 def findings(text):
@@ -342,13 +413,16 @@ def main(argv=None):
     r.add_argument("--max-calls", type=_int_in(1), required=True,
                    help="refuse to start if the worst case (unrecorded runs x 3 attempts) exceeds this many requests")
     r.add_argument("--yes", action="store_true", help="spend: without it, only the plan is printed")
+    sd = sub.add_parser("seed")
+    sd.add_argument("--from", dest="src", required=True, help="an earlier run's work dir")
+    sd.add_argument("--work", required=True)
     s = sub.add_parser("score")
     s.add_argument("--cases", required=True)
     s.add_argument("--work", required=True)
     a = p.parse_args(argv)
     if a.cmd == "fetch" and a.facts_file and not a.facts_max_kb:
         p.error("--facts-max-kb is required with --facts-file")
-    {"fetch": fetch, "run": run, "score": score}[a.cmd](a)
+    {"fetch": fetch, "run": run, "seed": seed, "score": score}[a.cmd](a)
 
 
 if __name__ == "__main__":
