@@ -122,13 +122,21 @@ def fetch(args):
         with open(os.path.join(d, "inputs", "ctx", "untrusted.json"), "w", encoding="utf-8") as f:
             json.dump({"title": info["title"], "body": info.get("body") or ""}, f)
         if args.facts_file:
-            text = open(args.facts_file, encoding="utf-8").read()
-            with open(os.path.join(d, "inputs", "ctx", "facts.md"), "w", encoding="utf-8") as f:
-                f.write(text)
-            with open(os.path.join(d, "inputs", "ctx", "facts.json"), "w", encoding="utf-8") as f:
-                json.dump({"path": os.path.basename(args.facts_file), "read_at_sha": "local-file",
-                           "status": "ok", "bytes": len(text.encode()), "max_kb": 16}, f)
+            write_facts(os.path.join(d, "inputs", "ctx"), args.facts_file, args.facts_max_kb)
         print(f"PR {pr}: diff {len(diff.encode())} bytes, {how}")
+
+
+def write_facts(ctx_dir, facts_file, max_kb):
+    """The context job's cut (review.yml, repo facts step): the first max_kb KiB of the
+    file's bytes, status "truncated" when cut, the full size recorded."""
+    with open(facts_file, "rb") as f:
+        raw = f.read()
+    cap = max_kb * 1024
+    with open(os.path.join(ctx_dir, "facts.md"), "wb") as f:
+        f.write(raw[:cap])
+    with open(os.path.join(ctx_dir, "facts.json"), "w", encoding="utf-8") as f:
+        json.dump({"path": os.path.basename(facts_file), "read_at_sha": "local-file",
+                   "status": "truncated" if len(raw) > cap else "ok", "bytes": len(raw), "max_kb": max_kb}, f)
 
 
 def build(d, seat_name, model, prompts_dir, pack, max_out):
@@ -152,11 +160,15 @@ def run(args):
         if name not in seat.ENDPOINTS:
             raise SystemExit(f"unknown seat {name!r}; the seat program knows {sorted(seat.ENDPOINTS)}")
     cases = sorted(e for e in os.listdir(args.work) if e.startswith("pr-"))
-    planned = len(cases) * len(seats) * args.runs
-    print(f"{len(cases)} cases x {len(seats)} seats x {args.runs} runs = {planned} vendor calls "
-          f"(each may retry up to 3 times on transient errors)")
-    if planned > args.max_calls:
-        raise SystemExit(f"refusing: {planned} planned calls exceeds --max-calls {args.max_calls}")
+    todo = sum(1 for c in cases for name in seats for i in range(1, args.runs + 1)
+               if not os.path.exists(os.path.join(args.work, c, "runs", f"{name}-{i}.json")))
+    # call_vendor makes up to 3 attempts per call, so the ceiling is checked against the
+    # worst case in HTTP requests, not against calls.
+    worst = todo * 3
+    print(f"{len(cases)} cases x {len(seats)} seats x {args.runs} runs; {todo} not yet recorded; "
+          f"at most {worst} vendor requests (3 attempts each)")
+    if worst > args.max_calls:
+        raise SystemExit(f"refusing: up to {worst} requests exceeds --max-calls {args.max_calls}")
     if not args.yes:
         raise SystemExit("dry run: nothing spent. Re-run with --yes to call the vendors.")
     for name in seats:
@@ -247,6 +259,7 @@ def main(argv=None):
     f.add_argument("--context-lines", type=int, required=True, help="as the consumer's diff-context-lines")
     f.add_argument("--cap-kb", type=int, required=True, help="as the consumer's diff-size-cap-kb")
     f.add_argument("--facts-file", help="a repo-facts file to give the seats, as repo-facts-path would")
+    f.add_argument("--facts-max-kb", type=int, help="as the consumer's repo-facts-max-kb; required with --facts-file")
     f.add_argument("--work", required=True)
     r = sub.add_parser("run")
     r.add_argument("--work", required=True)
@@ -255,12 +268,15 @@ def main(argv=None):
     r.add_argument("--seats", required=True, help="seat=model pairs, comma-separated")
     r.add_argument("--runs", type=int, required=True, help="calls per case per seat; output varies run to run")
     r.add_argument("--max-output-tokens", type=int, required=True)
-    r.add_argument("--max-calls", type=int, required=True, help="refuse to start above this many calls")
+    r.add_argument("--max-calls", type=int, required=True,
+                   help="refuse to start if the worst case (unrecorded runs x 3 attempts) exceeds this many requests")
     r.add_argument("--yes", action="store_true", help="spend: without it, only the plan is printed")
     s = sub.add_parser("score")
     s.add_argument("--cases", required=True)
     s.add_argument("--work", required=True)
     a = p.parse_args(argv)
+    if a.cmd == "fetch" and a.facts_file and not a.facts_max_kb:
+        p.error("--facts-max-kb is required with --facts-file")
     {"fetch": fetch, "run": run, "score": score}[a.cmd](a)
 
 

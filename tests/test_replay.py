@@ -28,6 +28,27 @@ class SameRequestAsProduction(unittest.TestCase):
                 self.assertEqual(json.dumps(payload), recorded["body"])
 
 
+class FactsCut(unittest.TestCase):
+    def test_an_oversize_facts_file_is_cut_as_the_context_job_cuts_it(self):
+        ctx = tempfile.mkdtemp()
+        src = os.path.join(ctx, "facts-src.md")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write("x" * 3000)
+        replay.write_facts(ctx, src, 1)
+        with open(os.path.join(ctx, "facts.md"), "rb") as f:
+            self.assertEqual(len(f.read()), 1024)
+        self.assertIn("REPO FACTS TRUNCATED at 1 KiB of 3000 bytes", replay.seat.read_facts(ctx))
+
+    def test_a_small_facts_file_is_whole(self):
+        ctx = tempfile.mkdtemp()
+        src = os.path.join(ctx, "facts-src.md")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write("fact\n")
+        replay.write_facts(ctx, src, 16)
+        self.assertNotIn("TRUNCATED", replay.seat.read_facts(ctx))
+        self.assertIn("<<<REPO_FACTS\nfact\n", replay.seat.read_facts(ctx))
+
+
 class Scoring(unittest.TestCase):
     def test_findings_read_both_heading_shapes(self):
         text = ("## High — tarball extraction\nx\n### medium: lockfile downgrade\n"
@@ -54,18 +75,18 @@ class SpendGuard(unittest.TestCase):
         return str(stop.exception)
 
     def setUp(self):
-        self.work = self._work(2)  # 2 cases x 2 seats x 3 runs = 12 calls
+        self.work = self._work(2)  # 2 cases x 2 seats x 3 runs x 3 attempts = 36 requests
 
     def test_without_yes_nothing_is_spent(self):
-        self.assertIn("dry run", self._run("--max-calls", "12"))
+        self.assertIn("dry run", self._run("--max-calls", "36"))
 
     def test_over_the_ceiling_refuses_even_with_yes(self):
-        self.assertIn("exceeds --max-calls 11", self._run("--max-calls", "11", "--yes"))
+        self.assertIn("exceeds --max-calls 35", self._run("--max-calls", "35", "--yes"))
 
     def test_missing_key_refuses_before_any_call(self):
         saved = {k: os.environ.pop(k, None) for k in replay.KEY_ENV.values()}
         try:
-            self.assertIn("is not set", self._run("--max-calls", "12", "--yes"))
+            self.assertIn("is not set", self._run("--max-calls", "36", "--yes"))
         finally:
             os.environ.update({k: v for k, v in saved.items() if v is not None})
 
