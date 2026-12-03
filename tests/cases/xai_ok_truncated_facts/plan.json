@@ -1,0 +1,15 @@
+[
+  {
+    "status": 200,
+    "body": {
+      "choices": [
+        {
+          "message": {
+            "content": "## low \u2014 nit\nVerdict: fine"
+          },
+          "finish_reason": "stop"
+        }
+      ]
+    }
+  }
+]

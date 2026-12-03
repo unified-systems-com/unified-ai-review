@@ -33,6 +33,12 @@ injection in a PR can, at worst, produce a wrong comment — no seat holds any w
 Seats fail loud: a reviewer that produces no verdict is a red job plus an explicit absence marker,
 never a silent skip. Injection indicators fail the run red and raise an out-of-band alert issue.
 
+**The seat program** is `seat/seat.py` (standard library only). Each seat job checks out this
+repository at the called workflow's own SHA (`job.workflow_repository`, `job.workflow_sha`), confirms
+the checkout is at that SHA, and runs the script, so a consumer's pin fixes the code its seats run.
+The same functions build a replay tool's requests. `tests/` replays recorded vendor responses
+through it: `python3 -m unittest discover -s tests`.
+
 ## Consuming it
 
 Two thin shims in your repo. Pin everything by full commit SHA — the machinery, and your prompts.

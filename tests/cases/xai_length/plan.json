@@ -1,0 +1,19 @@
+[
+  {
+    "http_error": 429,
+    "body": "rate limited"
+  },
+  {
+    "status": 200,
+    "body": {
+      "choices": [
+        {
+          "message": {
+            "content": "cut here"
+          },
+          "finish_reason": "length"
+        }
+      ]
+    }
+  }
+]

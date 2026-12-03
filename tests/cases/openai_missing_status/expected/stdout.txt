@@ -1,0 +1,2 @@
+::warning::seat openai (model-openai) stopped on status=None at max-output-tokens=32000; marking the review incomplete.
+seat openai verdict recorded (219 chars)

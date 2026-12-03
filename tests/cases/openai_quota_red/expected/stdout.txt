@@ -1,0 +1,2 @@
+attempt 1: HTTP 429: {"error":{"code":"insufficient_quota"}}
+::error::seat openai (model-openai) produced no verdict — failing red (Seats Fail Loud).

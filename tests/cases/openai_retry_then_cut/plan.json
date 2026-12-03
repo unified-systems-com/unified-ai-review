@@ -1,0 +1,29 @@
+[
+  {
+    "exception": "TimeoutError"
+  },
+  {
+    "http_error": 500,
+    "body": "upstream"
+  },
+  {
+    "status": 200,
+    "body": {
+      "status": "incomplete",
+      "incomplete_details": {
+        "reason": "max_output_tokens"
+      },
+      "output": [
+        {
+          "type": "message",
+          "content": [
+            {
+              "type": "output_text",
+              "text": "  partial finding"
+            }
+          ]
+        }
+      ]
+    }
+  }
+]
