@@ -49,6 +49,12 @@ count first and spends only with `--yes` under a `--max-calls` ceiling, reading 
 explicit; there are no defaults to inherit by accident. Run records stay in the work directory and
 are never committed.
 
+The `replay` workflow runs the same three steps from the Actions tab (`workflow_dispatch` only),
+using this repository's seat keys so they never sit in a shell. Every input is required: the tap
+and prompts SHAs, pack, seats, runs, call ceiling, output tokens, diff context, diff cap, and the
+facts file (or `none`). The token is read-only. The score goes to the run summary, and the work
+directory with every recorded review is kept as the run's artifact.
+
 ## Consuming it
 
 Two thin shims in your repo. Pin everything by full commit SHA — the machinery, and your prompts.
