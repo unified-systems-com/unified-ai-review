@@ -164,11 +164,13 @@ jobs:
           author=$(echo "$pr" | jq -r '.user.login')
           created=$(gh api "users/$author" --jq '.created_at' || echo "unknown")
           mkdir -p ctx
-          # Commit SHAs and authors only: commit messages are attacker-controlled text and
-          # stay out of the trusted bucket. The endpoint itself returns at most 250 commits;
+          # Commit SHAs and GitHub's signature verdict only. Messages are PR-controlled
+          # text, and so is a commit's author login: GitHub maps it from the author email
+          # in the commit, which anyone can set to another account's address. The
+          # verification verdict is GitHub's own. The endpoint returns at most 250 commits;
           # commits_listed says how many came back so a seat can compare with the PR.
           commits=$(gh api --paginate "repos/$REPO/pulls/$pr_number/commits?per_page=100" \
-                      | jq -s 'add | map({sha: .sha, author_login: (.author.login // null)})')
+                      | jq -s 'add | map({sha: .sha, signature_verified: (.commit.verification.verified // false)})')
           # Trusted bucket: facts the GitHub API asserts server-side.
           echo "$pr" | jq --arg created "$created" --arg head "$HEAD_SHA" \
                           --arg repo "$REPO" --arg head_repo "$HEAD_REPO" \
@@ -266,6 +268,7 @@ jobs:
         env:
           ALLOW_PATTERN: ${{ inputs.screen-allow-html-comment-pattern }}
           EXTRA_PATHS: ${{ inputs.screen-config-paths }}
+          FACTS_PATH: ${{ inputs.repo-facts-path }}
         run: |
           set -euo pipefail
           mkdir -p out
@@ -373,6 +376,10 @@ jobs:
               label, _, glob = entry.partition("=") if "=" in entry else ("", "", entry)
               label = re.sub(r"[^A-Za-z0-9 _/-]", "", label).strip().upper() or "CONSUMER-CONFIG FILE"
               extra.append((label, glob_to_regex(glob.strip())))
+          # The repo-facts file is reviewer configuration (it is fed to every seat), so a
+          # PR touching it is named whether or not the consumer also listed it above.
+          if os.environ.get("FACTS_PATH", "").strip():
+              extra.append(("REPO FACTS", glob_to_regex(os.environ["FACTS_PATH"].strip())))
 
           ESC = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, "\\": 92, '"': 34}
 
