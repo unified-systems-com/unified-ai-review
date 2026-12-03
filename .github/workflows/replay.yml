@@ -1,0 +1,159 @@
+# Replay recorded pull requests through the seats and score them (unified-ai-review#18).
+#
+# Manual only: started by a maintainer from the Actions tab, never by a PR, push or schedule.
+# Every run spends real vendor money, so every knob is a required input (no defaults), the
+# plan is printed before any call, and replay.py refuses to start if the worst case exceeds
+# max-calls. Dispatching the run is the "--yes".
+#
+# Read-only: the token can read this repo and the public cases repository, nothing else. The
+# job holds the vendor keys, so it checks out only org repositories at full SHAs, and inputs
+# reach the scripts as environment variables, never interpolated into a shell line.
+name: replay
+
+on:
+  workflow_dispatch:
+    inputs:
+      tap-ref:
+        description: Full commit SHA of unified-systems-com/tap to diff the cases in and read the facts file from.
+        type: string
+        required: true
+      prompts-ref:
+        description: Full commit SHA of unified-systems-com/unified-ai-review-prompts to review with.
+        type: string
+        required: true
+      pack:
+        description: Prompt pack under packs/ (for example security).
+        type: string
+        required: true
+      seats:
+        description: seat=model pairs, comma-separated (for example openai=gpt-6.2-sol,xai=grok-4.7).
+        type: string
+        required: true
+      runs:
+        description: Calls per case per seat. Output varies run to run, so the done-test uses several.
+        type: string
+        required: true
+      max-calls:
+        description: Refuse to start if the worst case (unrecorded runs x 3 attempts) exceeds this many requests.
+        type: string
+        required: true
+      max-output-tokens:
+        description: As the consumer's max-output-tokens.
+        type: string
+        required: true
+      context-lines:
+        description: As the consumer's diff-context-lines.
+        type: string
+        required: true
+      cap-kb:
+        description: As the consumer's diff-size-cap-kb.
+        type: string
+        required: true
+      facts-path:
+        description: Path in tap (at tap-ref) of a repo-facts file to give the seats, or the word none.
+        type: string
+        required: true
+      facts-max-kb:
+        description: As the consumer's repo-facts-max-kb. Ignored when facts-path is none.
+        type: string
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: replay
+  cancel-in-progress: false
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      TAP_REF: ${{ inputs.tap-ref }}
+      PROMPTS_REF: ${{ inputs.prompts-ref }}
+      PACK: ${{ inputs.pack }}
+      SEATS: ${{ inputs.seats }}
+      RUNS: ${{ inputs.runs }}
+      MAX_CALLS: ${{ inputs.max-calls }}
+      MAX_OUT: ${{ inputs.max-output-tokens }}
+      CONTEXT_LINES: ${{ inputs.context-lines }}
+      CAP_KB: ${{ inputs.cap-kb }}
+      FACTS_PATH: ${{ inputs.facts-path }}
+      FACTS_MAX_KB: ${{ inputs.facts-max-kb }}
+    steps:
+      - name: Refuse refs that are not full commit SHAs
+        run: |
+          for v in "$TAP_REF" "$PROMPTS_REF"; do
+            case "$v" in
+              *[!0-9a-f]*|'') echo "::error::'$v' is not a full commit SHA."; exit 1 ;;
+            esac
+            [ "${#v}" -eq 40 ] || { echo "::error::'$v' is not a full 40-character commit SHA."; exit 1; }
+          done
+          if [ "$FACTS_PATH" != none ]; then
+            if ! printf '%s' "$FACTS_PATH" | grep -Eq '^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$' \
+               || printf '%s' "$FACTS_PATH" | grep -Eq '(^|/)\.\.(/|$)'; then
+              echo "::error::facts-path must be a plain relative path or none, got '$FACTS_PATH'."; exit 1
+            fi
+          fi
+
+      - name: Check out the harness (replay tool, seat program, cases)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: harness
+          persist-credentials: false
+
+      - name: Check out tap at tap-ref, with history for the cases' diffs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: unified-systems-com/tap
+          ref: ${{ inputs.tap-ref }}
+          path: tap
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out the prompts at prompts-ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: unified-systems-com/unified-ai-review-prompts
+          ref: ${{ inputs.prompts-ref }}
+          path: prompts
+          persist-credentials: false
+
+      - name: Fetch each case's diff and trusted facts (no vendor calls)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -- --cases harness/replay/cases.json --repo-dir tap \
+            --context-lines "$CONTEXT_LINES" --cap-kb "$CAP_KB" --work work
+          if [ "$FACTS_PATH" != none ]; then
+            set -- "$@" --facts-file "tap/$FACTS_PATH" --facts-max-kb "$FACTS_MAX_KB"
+          fi
+          python3 -I harness/replay/replay.py fetch "$@"
+
+      - name: Call the seats (the plan prints first; refuses above max-calls)
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
+        run: |
+          python3 -I harness/replay/replay.py run --work work --prompts-dir prompts \
+            --pack "$PACK" --seats "$SEATS" --runs "$RUNS" \
+            --max-output-tokens "$MAX_OUT" --max-calls "$MAX_CALLS" --yes
+
+      - name: Score for a human to confirm
+        if: always()
+        run: |
+          if [ -d work ]; then
+            python3 -I harness/replay/replay.py score --cases harness/replay/cases.json --work work > score.md
+            cat score.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Keep the inputs, every recorded review and the score
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: replay-${{ github.run_id }}
+          path: |
+            work/
+            score.md
+          if-no-files-found: warn
