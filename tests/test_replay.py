@@ -53,11 +53,76 @@ class Scoring(unittest.TestCase):
     def test_findings_read_both_heading_shapes(self):
         text = ("## High — tarball extraction\nx\n### medium: lockfile downgrade\n"
                 "- **Low — nit**\nVerdict: done\n")
-        self.assertEqual([s for s, _ in replay.findings(text)], ["high", "medium", "low"])
+        self.assertEqual([f[0] for f in replay.findings(text)], ["high", "medium", "low"])
 
     def test_policy_surface_matches(self):
         self.assertIn("new-sha-verify", replay.policy_hits("New SHA pin: verify provenance before merge"))
         self.assertEqual(replay.policy_hits("The parser drops the last row."), [])
+
+
+class HintsCountOnlyInsideFindings(unittest.TestCase):
+    CASES = {"repository": "o/r", "cases": [
+        {"pr": 1, "set": "must-not-flag", "look_for": "x", "hints": ["syntax"], "source": "test"},
+        {"pr": 2, "set": "must-still-flag", "look_for": "y", "hints": ["tar"], "source": "test"}]}
+
+    def _score(self, texts):
+        work = tempfile.mkdtemp()
+        for pr, text in texts.items():
+            os.makedirs(os.path.join(work, f"pr-{pr}", "runs"))
+            with open(os.path.join(work, f"pr-{pr}", "runs", "openai-1.json"), "w", encoding="utf-8") as f:
+                json.dump({"seat": "openai", "model": "m", "run": 1, "pack": "p", "status": "ok", "text": text}, f)
+        cases = os.path.join(work, "cases.json")
+        with open(cases, "w", encoding="utf-8") as f:
+            json.dump(self.CASES, f)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            replay.main(["score", "--cases", cases, "--work", work])
+        return out.getvalue()
+
+    def test_a_hint_outside_any_finding_does_not_count(self):
+        text = ("Considered and rejected: a syntax error in `except A, B:` (valid on 3.14).\n"
+                "## Medium — unrelated naming\nbody\nVerdict: tar is fine")
+        got = self._score({1: text, 2: text})
+        self.assertIn("must-still-flag runs with a hint-matched finding: 0", got)
+        self.assertIn("must-not-flag runs with a hint-matched finding above low: 0", got)
+
+    def test_a_hint_inside_a_finding_counts(self):
+        got = self._score({1: "## High — syntax error at line 3\n", 2: "## Medium — unsafe tar extraction\n"})
+        self.assertIn("must-still-flag runs with a hint-matched finding: 1", got)
+        self.assertIn("must-not-flag runs with a hint-matched finding above low: 1", got)
+
+
+class Resume(unittest.TestCase):
+    def test_an_interrupted_call_is_said_and_resent_and_a_record_is_never_sent_twice(self):
+        work = tempfile.mkdtemp()
+        case = os.path.join(CASES, "openai_ok_facts")
+        d = os.path.join(work, "pr-1")
+        import shutil
+        shutil.copytree(os.path.join(case, "inputs"), os.path.join(d, "inputs"))
+        os.makedirs(os.path.join(d, "runs"))
+        open(os.path.join(d, "runs", "openai-1.json.pending"), "w").close()   # interrupted
+        with open(os.path.join(d, "runs", "openai-2.json"), "w") as f:          # already done
+            json.dump({"status": "ok"}, f)
+        calls = []
+        saved_call, saved_key = replay.seat.call_vendor, os.environ.get("OPENAI_API_KEY")
+        replay.seat.call_vendor = lambda url, payload, key: calls.append(1) or {
+            "status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": "ok"}]}]}
+        os.environ["OPENAI_API_KEY"] = "test"
+        out = io.StringIO()
+        try:
+            with redirect_stdout(out):
+                replay.main(["run", "--work", work, "--prompts-dir", os.path.join(case, "inputs", "prompts"),
+                             "--pack", "security", "--seats", "openai=m", "--runs", "2",
+                             "--max-output-tokens", "32000", "--max-calls", "3", "--yes"])
+        finally:
+            replay.seat.call_vendor = saved_call
+            if saved_key is None:
+                os.environ.pop("OPENAI_API_KEY", None)
+            else:
+                os.environ["OPENAI_API_KEY"] = saved_key
+        self.assertEqual(len(calls), 1)
+        self.assertIn("interrupted earlier mid-call", out.getvalue())
+        self.assertEqual(sorted(os.listdir(os.path.join(d, "runs"))), ["openai-1.json", "openai-2.json"])
 
 
 class SpendGuard(unittest.TestCase):

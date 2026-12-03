@@ -12,6 +12,9 @@ the exact call count before spending and refuses to start without --max-calls an
     # 3. summarise for a human to confirm
     python3 replay/replay.py score --cases replay/cases.json --work /tmp/replay > baseline.md
 
+Spend is at-least-once: a run is recorded only after its call returns, so a run interrupted
+mid-call is sent again on the next `run` (and says so), and may be billed twice.
+
 Seat input, vendor payloads, retries and completion handling come from seat/seat.py,
 the same code the seats job runs, so a replay sends what production would send.
 
@@ -48,6 +51,9 @@ POLICY_SURFACE = {
     "new-sha-verify": re.compile(r"(new|unfamiliar|bumped?).{0,30}\bsha\b.{0,60}(verify|provenance|confirm)", re.I),
 }
 FINDING = re.compile(r"^\s*(?:#{2,4}\s*|[-*]\s*\*\*)\s*(critical|high|medium|low)\b\s*[—:-]?\s*(.*)$", re.I | re.M)
+# A finding's section also ends at the review's closing material, so a hint in the
+# verdict line or the rejected list is not credited to the last finding.
+SECTION_END = re.compile(r"^\s*(?:[-*]\s*)?(?:\*\*)?\s*(?:verdict|considered and rejected|could not review|not reviewed)\b", re.I | re.M)
 CUT_OFF = "REVIEW CUT OFF"
 
 
@@ -79,18 +85,24 @@ def fetch(args):
         os.makedirs(os.path.join(d, "inputs", "diff"), exist_ok=True)
         os.makedirs(os.path.join(d, "inputs", "ctx"), exist_ok=True)
         info = json.loads(_run(["gh", "api", f"repos/{repo}/pulls/{pr}"]).stdout)
-        if info.get("merged_at") and info.get("merge_commit_sha"):
-            # Merged: the recorded merge commit against its first parent.
-            merge = info["merge_commit_sha"]
+        merge = info.get("merge_commit_sha") if info.get("merged_at") else None
+        parents = []
+        if merge:
             _run(["git", "-C", args.repo_dir, "fetch", "-q", "origin", merge])
+            parents = _run(["git", "-C", args.repo_dir, "rev-list", "--parents", "-n", "1", merge]).stdout.split()[1:]
+        if len(parents) == 2:
+            # A true merge commit: against its first parent, as capture diffs the test merge.
             span, how = [f"{merge}^1", merge], f"merge {merge[:12]}"
         else:
-            # Never merged (a closed PR still has its head ref): the head against its merge
-            # base with the recorded base, which is what a test merge would have shown.
+            # Never merged, or merged by squash or rebase: merge_commit_sha is then a single
+            # rebased commit and its first parent would drop every earlier commit of the PR.
+            # Use the PR head against its merge base with the recorded base instead, which is
+            # what a test merge would have shown (a closed PR still has its head ref).
             head = info["head"]["sha"]
             _run(["git", "-C", args.repo_dir, "fetch", "-q", "origin", f"pull/{int(pr)}/head", info["base"]["sha"]])
             base = _run(["git", "-C", args.repo_dir, "merge-base", info["base"]["sha"], head]).stdout.strip()
-            span, how = [base, head], f"unmerged, head {head[:12]} vs merge base {base[:12]}"
+            kind = "unmerged" if not merge else "squash/rebase-merged"
+            span, how = [base, head], f"{kind}, head {head[:12]} vs merge base {base[:12]}"
         diff = _run(["git", "-C", args.repo_dir, "diff", f"-U{args.context_lines}", *span]).stdout
         raw = diff.encode("utf-8")
         cap = args.cap_kb * 1024
@@ -181,7 +193,14 @@ def run(args):
             for i in range(1, args.runs + 1):
                 out = os.path.join(d, "runs", f"{name}-{i}.json")
                 if os.path.exists(out):
-                    continue  # resumable: a finished run is never paid for twice
+                    continue  # a recorded run is never sent again
+                pending = out + ".pending"
+                if os.path.exists(pending):
+                    # Interrupted while this call was in flight: the vendor may already have
+                    # billed it. Say so; the call is made again (at-least-once, not exactly-once).
+                    print(f"{c} {name} run {i}: interrupted earlier mid-call; re-sending (may be billed twice)")
+                os.makedirs(os.path.dirname(out), exist_ok=True)
+                open(pending, "w").close()
                 resp = seat.call_vendor(url, payload, os.environ[KEY_ENV[name]])
                 record = {"seat": name, "model": model, "run": i, "pack": args.pack}
                 if resp is None:
@@ -191,14 +210,26 @@ def run(args):
                     text = seat.extract_text(name, resp)
                     record.update(status="incomplete" if cut else "ok", finish=finish, text=text,
                                   usage=resp.get("usage"))
-                os.makedirs(os.path.dirname(out), exist_ok=True)
-                with open(out, "w", encoding="utf-8") as f:
+                # Written aside and renamed, so a half-written record is never taken as done.
+                with open(out + ".tmp", "w", encoding="utf-8") as f:
                     json.dump(record, f, indent=2)
+                os.replace(out + ".tmp", out)
+                os.remove(pending)
                 print(f"{c} {name} run {i}: {record['status']}")
 
 
 def findings(text):
-    return [(m.group(1).lower(), m.group(2).strip()) for m in FINDING.finditer(text or "")]
+    """[(severity, title, section)]: each finding with the text from its heading to the next."""
+    text = text or ""
+    found = list(FINDING.finditer(text))
+    out = []
+    for n, m in enumerate(found):
+        end = found[n + 1].start() if n + 1 < len(found) else len(text)
+        stop = SECTION_END.search(text, m.end(), end)
+        if stop:
+            end = stop.start()
+        out.append((m.group(1).lower(), m.group(2).strip(), text[m.start():end]))
+    return out
 
 
 def policy_hits(text):
@@ -221,23 +252,27 @@ def score(args):
                 rec = json.load(f)
             text = rec.get("text", "")
             fs = findings(text)
-            hints = [h for h in case.get("hints", []) if h.lower() in text.lower()]
+            # A hint counts only inside a finding's own section, never in the preamble,
+            # the "considered and rejected" list or the verdict line.
+            hinted = [f for f in fs if any(h.lower() in f[2].lower() for h in case.get("hints", []))]
+            hints = sorted({h for h in case.get("hints", []) for f in hinted if h.lower() in f[2].lower()})
             above_low = [f for f in fs if f[0] != "low"]
+            hinted_above_low = [f for f in hinted if f[0] != "low"]
             pol = policy_hits(text)
             cut = rec["status"] != "ok" or CUT_OFF in text
             t = totals.setdefault(rec["seat"], {"runs": 0, "cut": 0, "policy": 0, "sev": {}, "hit": 0, "recur": 0})
             t["runs"] += 1
             t["cut"] += cut
             t["policy"] += len(pol)
-            for sev, _ in fs:
+            for sev, _, _ in fs:
                 t["sev"][sev] = t["sev"].get(sev, 0) + 1
-            if case["set"] == "must-still-flag" and hints and fs:
+            if case["set"] == "must-still-flag" and hinted:
                 t["hit"] += 1
-            if case["set"] == "must-not-flag" and hints and above_low:
+            if case["set"] == "must-not-flag" and hinted_above_low:
                 t["recur"] += 1
             print(f"- `{name}` {rec['model']} status={rec['status']} findings={len(fs)} "
                   f"(above low {len(above_low)}) hints={hints or '-'} policy={pol or '-'}")
-            for sev, title in fs:
+            for sev, title, _ in fs:
                 print(f"    - {sev}: {title[:120]}")
         print()
     print("## Per seat\n")
@@ -246,8 +281,9 @@ def score(args):
               f"must-not-flag runs with a hint-matched finding above low: {t['recur']}; "
               f"policy-surface matches: {t['policy']}; cut off or no verdict: {t['cut']}; "
               f"by severity: {t['sev']}")
-    print("\nFidelity: replay diffs the recorded merge commit against its first parent; capture used the "
-          "PR's test merge at review time. Trusted facts were read at replay time.")
+    print("\nFidelity: a merge-commit PR is diffed merge commit against first parent, a squash- or "
+          "rebase-merged or unmerged PR head against its merge base; capture used the PR's test merge at "
+          "review time. Trusted facts were read at replay time.")
 
 
 def main(argv=None):
