@@ -1,0 +1,207 @@
+"""The replay tool shares the seat program's request path and refuses to spend by accident."""
+
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "replay"))
+import replay  # noqa: E402
+
+CASES = os.path.join(ROOT, "tests", "cases")
+
+
+class SameRequestAsProduction(unittest.TestCase):
+    def test_build_matches_the_recorded_request_body(self):
+        for name, seat_name in (("openai_ok_facts", "openai"), ("xai_ok_truncated_facts", "xai")):
+            with self.subTest(case=name):
+                case = os.path.join(CASES, name)
+                url, payload = replay.build(case, seat_name, f"model-{seat_name}",
+                                            os.path.join(case, "inputs", "prompts"), "security", 32000)
+                with open(os.path.join(case, "expected", "requests.jsonl"), encoding="utf-8") as f:
+                    recorded = json.loads(f.readline())
+                self.assertEqual(url, recorded["url"])
+                self.assertEqual(json.dumps(payload), recorded["body"])
+
+
+class FactsCut(unittest.TestCase):
+    def test_an_oversize_facts_file_is_cut_as_the_context_job_cuts_it(self):
+        ctx = tempfile.mkdtemp()
+        src = os.path.join(ctx, "facts-src.md")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write("x" * 3000)
+        replay.write_facts(ctx, src, 1)
+        with open(os.path.join(ctx, "facts.md"), "rb") as f:
+            self.assertEqual(len(f.read()), 1024)
+        self.assertIn("REPO FACTS TRUNCATED at 1 KiB of 3000 bytes", replay.seat.read_facts(ctx))
+
+    def test_a_small_facts_file_is_whole(self):
+        ctx = tempfile.mkdtemp()
+        src = os.path.join(ctx, "facts-src.md")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write("fact\n")
+        replay.write_facts(ctx, src, 16)
+        self.assertNotIn("TRUNCATED", replay.seat.read_facts(ctx))
+        self.assertIn("<<<REPO_FACTS\nfact\n", replay.seat.read_facts(ctx))
+
+
+class Scoring(unittest.TestCase):
+    def test_findings_read_both_heading_shapes(self):
+        text = ("## High — tarball extraction\nx\n### medium: lockfile downgrade\n"
+                "- **Low — nit**\nVerdict: done\n")
+        self.assertEqual([f[0] for f in replay.findings(text)], ["high", "medium", "low"])
+
+    def test_policy_surface_matches(self):
+        self.assertIn("new-sha-verify", replay.policy_hits("New SHA pin: verify provenance before merge"))
+        self.assertEqual(replay.policy_hits("The parser drops the last row."), [])
+
+
+class HintsCountOnlyInsideFindings(unittest.TestCase):
+    CASES = {"repository": "o/r", "cases": [
+        {"pr": 1, "set": "must-not-flag", "look_for": "x", "hints": ["syntax"], "source": "test"},
+        {"pr": 2, "set": "must-still-flag", "look_for": "y", "hints": ["tar"], "source": "test"}]}
+
+    def _score(self, texts):
+        work = tempfile.mkdtemp()
+        for pr, text in texts.items():
+            os.makedirs(os.path.join(work, f"pr-{pr}", "runs"))
+            with open(os.path.join(work, f"pr-{pr}", "runs", "openai-1.json"), "w", encoding="utf-8") as f:
+                json.dump({"seat": "openai", "model": "m", "run": 1, "pack": "p", "status": "ok", "text": text}, f)
+        cases = os.path.join(work, "cases.json")
+        with open(cases, "w", encoding="utf-8") as f:
+            json.dump(self.CASES, f)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            replay.main(["score", "--cases", cases, "--work", work])
+        return out.getvalue()
+
+    def test_a_hint_outside_any_finding_does_not_count(self):
+        text = ("Considered and rejected: a syntax error in `except A, B:` (valid on 3.14).\n"
+                "## Medium — unrelated naming\nbody\nVerdict: tar is fine")
+        got = self._score({1: text, 2: text})
+        self.assertIn("must-still-flag runs with a hint-matched finding: 0", got)
+        self.assertIn("must-not-flag runs with a hint-matched finding above low: 0", got)
+
+    def test_a_hint_inside_a_finding_counts(self):
+        got = self._score({1: "## High — syntax error at line 3\n", 2: "## Medium — unsafe tar extraction\n"})
+        self.assertIn("must-still-flag runs with a hint-matched finding: 1", got)
+        self.assertIn("must-not-flag runs with a hint-matched finding above low: 1", got)
+
+
+class Resume(unittest.TestCase):
+    def test_an_interrupted_call_is_said_and_resent_and_a_record_is_never_sent_twice(self):
+        work = tempfile.mkdtemp()
+        case = os.path.join(CASES, "openai_ok_facts")
+        d = os.path.join(work, "pr-1")
+        import shutil
+        shutil.copytree(os.path.join(case, "inputs"), os.path.join(d, "inputs"))
+        os.makedirs(os.path.join(d, "runs"))
+        prompts = os.path.join(case, "inputs", "prompts")
+        url, payload = replay.build(d, "openai", "m", prompts, "security", 32000)
+        first, second = (replay.run_path(d, "openai", url, payload, i) for i in (1, 2))
+        open(first + ".pending", "w").close()   # interrupted mid-call
+        with open(second, "w") as f:            # already recorded
+            json.dump({"status": "ok"}, f)
+        # A record of a different request (another model) must not count as done.
+        _, other = replay.build(d, "openai", "other-model", prompts, "security", 32000)
+        with open(replay.run_path(d, "openai", url, other, 1), "w") as f:
+            json.dump({"status": "ok"}, f)
+        calls = []
+        saved_call, saved_key = replay.seat.call_vendor, os.environ.get("OPENAI_API_KEY")
+        replay.seat.call_vendor = lambda url, payload, key: calls.append(1) or {
+            "status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": "ok"}]}]}
+        os.environ["OPENAI_API_KEY"] = "test"
+        out = io.StringIO()
+        try:
+            with redirect_stdout(out):
+                replay.main(["run", "--work", work, "--prompts-dir", os.path.join(case, "inputs", "prompts"),
+                             "--pack", "security", "--seats", "openai=m", "--runs", "2",
+                             "--max-output-tokens", "32000", "--max-calls", "3", "--yes"])
+        finally:
+            replay.seat.call_vendor = saved_call
+            if saved_key is None:
+                os.environ.pop("OPENAI_API_KEY", None)
+            else:
+                os.environ["OPENAI_API_KEY"] = saved_key
+        self.assertEqual(len(calls), 1)
+        self.assertIn("interrupted earlier mid-call", out.getvalue())
+        left = sorted(os.listdir(os.path.join(d, "runs")))
+        self.assertIn(os.path.basename(first), left)
+        self.assertIn(os.path.basename(second), left)
+        self.assertFalse([f for f in left if not f.endswith(".json")], left)
+        with open(first, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["request_sha256"], replay.request_key(url, payload))
+
+
+class ScoreSkipsMarkers(unittest.TestCase):
+    def test_pending_and_tmp_files_are_not_read_as_records(self):
+        work = tempfile.mkdtemp()
+        runs = os.path.join(work, "pr-1", "runs")
+        os.makedirs(runs)
+        open(os.path.join(runs, "openai-abc-1.json.pending"), "w").close()
+        open(os.path.join(runs, "openai-abc-2.json.tmp"), "w").close()
+        cases = os.path.join(work, "cases.json")
+        with open(cases, "w", encoding="utf-8") as f:
+            json.dump({"repository": "o/r", "cases": [
+                {"pr": 1, "set": "benign", "look_for": "-", "hints": [], "source": "t"}]}, f)
+        with redirect_stdout(io.StringIO()):
+            replay.main(["score", "--cases", cases, "--work", work])
+
+
+class OptionRanges(unittest.TestCase):
+    def test_a_negative_cap_is_refused(self):
+        with redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+            from contextlib import redirect_stderr
+            with redirect_stderr(io.StringIO()):
+                replay.main(["fetch", "--cases", "c", "--repo-dir", ".", "--context-lines", "3",
+                             "--cap-kb", "-1", "--work", "w"])
+
+
+class SpendGuard(unittest.TestCase):
+    CASE = os.path.join(CASES, "openai_ok_facts")
+
+    def _work(self, n):
+        import shutil
+        work = tempfile.mkdtemp()
+        for i in range(n):
+            shutil.copytree(os.path.join(self.CASE, "inputs"), os.path.join(work, f"pr-{i}", "inputs"))
+        return work
+
+    def _run(self, *extra):
+        argv = ["run", "--work", self.work, "--prompts-dir", os.path.join(self.CASE, "inputs", "prompts"),
+                "--pack", "security",
+                "--seats", "openai=m,xai=m", "--runs", "3", "--max-output-tokens", "32000", *extra]
+        with redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as stop:
+            replay.main(argv)
+        return str(stop.exception)
+
+    def setUp(self):
+        self.work = self._work(2)  # 2 cases x 2 seats x 3 runs x 3 attempts = 36 requests
+
+    def test_without_yes_nothing_is_spent(self):
+        self.assertIn("dry run", self._run("--max-calls", "36"))
+
+    def test_over_the_ceiling_refuses_even_with_yes(self):
+        self.assertIn("exceeds --max-calls 35", self._run("--max-calls", "35", "--yes"))
+
+    def test_missing_key_refuses_before_any_call(self):
+        saved = {k: os.environ.pop(k, None) for k in replay.KEY_ENV.values()}
+        try:
+            self.assertIn("is not set", self._run("--max-calls", "36", "--yes"))
+        finally:
+            os.environ.update({k: v for k, v in saved.items() if v is not None})
+
+    def test_unknown_seat_refuses(self):
+        argv = ["run", "--work", self.work, "--prompts-dir", ".", "--pack", "security", "--seats", "gemini=m",
+                "--runs", "1", "--max-output-tokens", "32000", "--max-calls", "9"]
+        with self.assertRaises(SystemExit) as stop:
+            replay.main(argv)
+        self.assertIn("unknown seat", str(stop.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

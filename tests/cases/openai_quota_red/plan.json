@@ -1,0 +1,6 @@
+[
+  {
+    "http_error": 429,
+    "body": "{\"error\":{\"code\":\"insufficient_quota\"}}"
+  }
+]

@@ -1,0 +1,1 @@
+::error::seat openai (model-openai) returned an empty review (stopped on max_output_tokens before emitting any text — raise max-output-tokens) — failing red (Seats Fail Loud).

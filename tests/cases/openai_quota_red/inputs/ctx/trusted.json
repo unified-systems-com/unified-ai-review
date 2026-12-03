@@ -1,0 +1,22 @@
+{
+  "pr_number": 42,
+  "repository": "example/repo",
+  "head_repo": "contributor/repo",
+  "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "base_ref": "main",
+  "base_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "author": "contributor",
+  "author_association": "FIRST_TIME_CONTRIBUTOR",
+  "author_account_created": "2026-11-30T00:00:00Z",
+  "changed_files": 1,
+  "additions": 3,
+  "deletions": 1,
+  "draft": false,
+  "commits_listed": 1,
+  "commits": [
+    {
+      "sha": "cccccccccccccccccccccccccccccccccccccccc",
+      "author_login": "contributor"
+    }
+  ]
+}

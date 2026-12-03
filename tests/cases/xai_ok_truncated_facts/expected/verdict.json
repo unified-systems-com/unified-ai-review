@@ -1,0 +1,11 @@
+{
+  "finding_id_prefix": "xai-aaaaaaaaaaaa",
+  "seat": "xai",
+  "model": "model-xai",
+  "pr_number": 42,
+  "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "prompt_pack": "security",
+  "status": "ok",
+  "finish": "stop",
+  "review_markdown": "## low \u2014 nit\nVerdict: fine"
+}

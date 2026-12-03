@@ -1,0 +1,30 @@
+[
+  {
+    "status": 200,
+    "body": {
+      "status": "completed",
+      "output": [
+        {
+          "type": "reasoning"
+        },
+        {
+          "type": "message",
+          "content": [
+            {
+              "type": "output_text",
+              "text": "## medium \u2014 thing\nVerdict: ok"
+            },
+            {
+              "type": "refusal",
+              "text": "x"
+            },
+            {
+              "type": "output_text",
+              "text": "\nmore"
+            }
+          ]
+        }
+      ]
+    }
+  }
+]

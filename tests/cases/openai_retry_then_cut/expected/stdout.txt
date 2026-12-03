@@ -1,0 +1,4 @@
+attempt 1: TimeoutError: stubbed
+attempt 2: HTTP 500: upstream
+::warning::seat openai (model-openai) stopped on max_output_tokens at max-output-tokens=32000; marking the review incomplete.
+seat openai verdict recorded (236 chars)

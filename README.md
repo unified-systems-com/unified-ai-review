@@ -33,6 +33,22 @@ injection in a PR can, at worst, produce a wrong comment — no seat holds any w
 Seats fail loud: a reviewer that produces no verdict is a red job plus an explicit absence marker,
 never a silent skip. Injection indicators fail the run red and raise an out-of-band alert issue.
 
+**The seat program** is `seat/seat.py` (standard library only). Each seat job checks out this
+repository at the called workflow's own SHA (`job.workflow_repository`, `job.workflow_sha`), confirms
+the checkout is at that SHA, and runs the script, so a consumer's pin fixes the code its seats run.
+The same functions build a replay tool's requests. `tests/` replays recorded vendor responses
+through it: `python3 -m unittest discover -s tests`.
+
+**Replay** (`replay/replay.py`, manual only) re-runs recorded pull requests through the seats with the
+same `seat.py` functions, then summarises each seat's findings against `replay/cases.json`: known
+false positives that must not come back, known real findings that must still be raised, and benign
+PRs. It is how a prompt, context or model change is judged against data rather than by reading
+output. `fetch` builds each case's diff and trusted facts (no vendor calls); `run` states the call
+count first and spends only with `--yes` under a `--max-calls` ceiling, reading keys from
+`OPENAI_API_KEY` / `XAI_API_KEY`; `score` prints a summary for a human to confirm. Every option is
+explicit; there are no defaults to inherit by accident. Run records stay in the work directory and
+are never committed.
+
 ## Consuming it
 
 Two thin shims in your repo. Pin everything by full commit SHA — the machinery, and your prompts.
@@ -102,6 +118,10 @@ instructions being applied to it — and a prompt change in your repo is a revie
 | `max-output-tokens` | `32000` | Output-token budget per seat (1000–128000). Reasoning models spend hidden reasoning tokens from this same budget, so keep it well above the visible review length. A response that stops on the budget is posted with a `REVIEW CUT OFF` warning and `status: incomplete` in `verdict.json` |
 | `screen-allow-html-comment-pattern` | *(empty)* | Regular expression that must match the **whole** added line (it cannot exempt a known-safe prefix followed by other text). An added line in a markup file that matches it is not reported as a hidden HTML comment. For generated headers a consumer knows are benign, written as the exact line. A pattern that would match an arbitrary HTML comment (for example `.*`) is refused and fails the screens job. Set in the consumer's base-branch shim, never from PR content |
 | `screen-config-paths` | *(empty)* | Extra files the screens should name when a PR touches them, one per line as `[LABEL=]glob` (`**` crosses directories; a trailing `/` means everything under it). Informational only |
+| `repo-facts-path` | *(empty = off)* | Path in the consumer repo of a short, maintainer-authored file of repository facts: conventions, layout, where canon lives. Read through the contents API at the PR's **base** SHA, never the PR's head, so a PR cannot change what its own seats are told. The seats get it as a labelled `REPO FACTS` bucket after the trusted facts; `review-context` carries it as `facts.md`, with `facts.json` recording the path, the SHA read and the status (`ok`, `truncated`, `missing`, `error`). A missing or unreadable file is said in the bucket and never fails the review. The file is reviewer configuration: the screens name a PR that touches it as `REPO FACTS`, and the consumer should add it to `CODEOWNERS` |
+| `repo-facts-max-kb` | `16` | Size limit for the facts file in KiB (1–256). A larger file is cut at the limit with a `REPO FACTS TRUNCATED` line in the bucket and a run warning |
+
+**Trusted facts.** Every seat gets a JSON block the GitHub API asserts server-side: PR number, `repository`, `head_repo`, `head_sha`, `base_ref`, `base_sha`, author, association, account creation date, changed files, additions, deletions, draft, and the PR's commits as `{sha, signature_verified}` with `commits_listed`, since the API lists at most 250. Commit messages and author logins are left out: both come from the commit itself, and a login is mapped from an author email anyone can set.
 
 **What the deterministic screens report.** Findings that need a human: binary or image additions, invisible/bidi Unicode (this one also fails the run and raises the out-of-band alert), hidden HTML comments in markup files (`.md`, `.mdx`, `.html`, `.xml`, `.svg`; code files are not flagged, and output is capped per file and overall), and long encoded blobs. Informational lines, which never escalate or fail: `REVIEWER/CI CONFIG TOUCHED` (workflows, hooks, `CODEOWNERS`, `.github/instructions/`, prompt packs) and `AGENT-FACING FILE TOUCHED` (`SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.mcp.json`, `.cursorrules`, `copilot-instructions.md`, `.claude/`, `.cursor/`, `.codex/`, `.github/instructions/`). These name the files by path, so the obligation to flag a PR that edits its own review does not depend on what a model says.
 

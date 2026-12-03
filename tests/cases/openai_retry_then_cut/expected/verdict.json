@@ -1,0 +1,11 @@
+{
+  "finding_id_prefix": "openai-aaaaaaaaaaaa",
+  "seat": "openai",
+  "model": "model-openai",
+  "pr_number": 42,
+  "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "prompt_pack": "security",
+  "status": "incomplete",
+  "finish": "incomplete",
+  "review_markdown": "> [!WARNING]\n> **REVIEW CUT OFF** \u2014 this seat hit its output budget (32000 tokens, stopped on `max_output_tokens`). Findings after this point and the verdict were not produced; this is a partial review, not a clean one.\n\npartial finding"
+}

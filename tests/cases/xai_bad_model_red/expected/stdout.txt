@@ -1,0 +1,2 @@
+attempt 1: HTTP 404: model not found
+::error::seat xai (model-xai) produced no verdict — failing red (Seats Fail Loud).
