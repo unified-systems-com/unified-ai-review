@@ -10,7 +10,7 @@ diff/, ctx/, prompts/). Its expected/ directory holds the outputs to compare aga
 import json
 import os
 import shutil
-import subprocess
+import subprocess  # nosec B404 - runs this interpreter on the stub, test-only
 import sys
 import tempfile
 
@@ -32,7 +32,9 @@ def run(program, case):
         shutil.copytree(os.path.join(case, "inputs"), work, dirs_exist_ok=True)
         log = os.path.join(work, "requests.log")
         open(log, "w").close()
-        proc = subprocess.run(
+        # This interpreter running the stub on a program path the test chose; argument
+        # list, no shell. The case env holds only the seat's step variables.
+        proc = subprocess.run(  # nosec B603 # nosemgrep
             [sys.executable, "-I", STUB, os.path.abspath(program), os.path.join(case, "plan.json"), log],
             cwd=work, env={"PATH": os.environ.get("PATH", ""), **env},
             capture_output=True, text=True, check=False,

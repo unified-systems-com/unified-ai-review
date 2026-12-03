@@ -78,7 +78,8 @@ def call_vendor(url, payload, key):
             headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
         )
         try:
-            with urllib.request.urlopen(req, timeout=600) as r:
+            # url is always one of the fixed https ENDPOINTS above, never input.
+            with urllib.request.urlopen(req, timeout=600) as r:  # nosec B310
                 resp = json.load(r)
             break
         except urllib.error.HTTPError as e:
