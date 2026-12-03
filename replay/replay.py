@@ -31,6 +31,7 @@ come from the PR number only). Vendor keys are read from the environment and nev
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -166,14 +167,29 @@ def build(d, seat_name, model, prompts_dir, pack, max_out):
     return seat.build_request(seat_name, model, system_prompt, user_input, max_out)
 
 
+def request_key(url, payload):
+    """Identity of a run's request: the URL and exact body, so a change of model, prompt,
+    pack, budget or input is a different run and never reuses an old record."""
+    return hashlib.sha256((url + "\n" + json.dumps(payload)).encode("utf-8")).hexdigest()
+
+
+def run_path(d, name, url, payload, i):
+    return os.path.join(d, "runs", f"{name}-{request_key(url, payload)[:12]}-{i}.json")
+
+
 def run(args):
     seats = dict(s.split("=", 1) for s in args.seats.split(","))
     for name in seats:
         if name not in seat.ENDPOINTS:
             raise SystemExit(f"unknown seat {name!r}; the seat program knows {sorted(seat.ENDPOINTS)}")
     cases = sorted(e for e in os.listdir(args.work) if e.startswith("pr-"))
-    todo = sum(1 for c in cases for name in seats for i in range(1, args.runs + 1)
-               if not os.path.exists(os.path.join(args.work, c, "runs", f"{name}-{i}.json")))
+    plan = []
+    for c in cases:
+        d = os.path.join(args.work, c)
+        for name, model in seats.items():
+            url, payload = build(d, name, model, args.prompts_dir, args.pack, args.max_output_tokens)
+            plan.extend((c, d, name, model, url, payload, i) for i in range(1, args.runs + 1))
+    todo = sum(1 for (_, d, name, _, url, payload, i) in plan if not os.path.exists(run_path(d, name, url, payload, i)))
     # call_vendor makes up to 3 attempts per call, so the ceiling is checked against the
     # worst case in HTTP requests, not against calls.
     worst = todo * 3
@@ -186,36 +202,33 @@ def run(args):
     for name in seats:
         if not os.environ.get(KEY_ENV[name]):
             raise SystemExit(f"{KEY_ENV[name]} is not set")
-    for c in cases:
-        d = os.path.join(args.work, c)
-        for name, model in seats.items():
-            url, payload = build(d, name, model, args.prompts_dir, args.pack, args.max_output_tokens)
-            for i in range(1, args.runs + 1):
-                out = os.path.join(d, "runs", f"{name}-{i}.json")
-                if os.path.exists(out):
-                    continue  # a recorded run is never sent again
-                pending = out + ".pending"
-                if os.path.exists(pending):
-                    # Interrupted while this call was in flight: the vendor may already have
-                    # billed it. Say so; the call is made again (at-least-once, not exactly-once).
-                    print(f"{c} {name} run {i}: interrupted earlier mid-call; re-sending (may be billed twice)")
-                os.makedirs(os.path.dirname(out), exist_ok=True)
-                open(pending, "w").close()
-                resp = seat.call_vendor(url, payload, os.environ[KEY_ENV[name]])
-                record = {"seat": name, "model": model, "run": i, "pack": args.pack}
-                if resp is None:
-                    record.update(status="no-verdict", text="")
-                else:
-                    finish, cut = seat.completion(name, resp)
-                    text = seat.extract_text(name, resp)
-                    record.update(status="incomplete" if cut else "ok", finish=finish, text=text,
-                                  usage=resp.get("usage"))
-                # Written aside and renamed, so a half-written record is never taken as done.
-                with open(out + ".tmp", "w", encoding="utf-8") as f:
-                    json.dump(record, f, indent=2)
-                os.replace(out + ".tmp", out)
-                os.remove(pending)
-                print(f"{c} {name} run {i}: {record['status']}")
+    for c, d, name, model, url, payload, i in plan:
+        out = run_path(d, name, url, payload, i)
+        if os.path.exists(out):
+            continue  # a recorded run is never sent again
+        pending = out + ".pending"
+        if os.path.exists(pending):
+            # Interrupted while this call was in flight: the vendor may already have
+            # billed it. Say so; the call is made again (at-least-once, not exactly-once).
+            print(f"{c} {name} run {i}: interrupted earlier mid-call; re-sending (may be billed twice)")
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        open(pending, "w").close()
+        resp = seat.call_vendor(url, payload, os.environ[KEY_ENV[name]])
+        record = {"seat": name, "model": model, "run": i, "pack": args.pack,
+                  "request_sha256": request_key(url, payload)}
+        if resp is None:
+            record.update(status="no-verdict", text="")
+        else:
+            finish, cut = seat.completion(name, resp)
+            text = seat.extract_text(name, resp)
+            record.update(status="incomplete" if cut else "ok", finish=finish, text=text,
+                          usage=resp.get("usage"))
+        # Written aside and renamed, so a half-written record is never taken as done.
+        with open(out + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(record, f, indent=2)
+        os.replace(out + ".tmp", out)
+        os.remove(pending)
+        print(f"{c} {name} run {i}: {record['status']}")
 
 
 def findings(text):
@@ -247,7 +260,7 @@ def score(args):
             print(f"- PR {case['pr']}: no runs recorded\n")
             continue
         print(f"## PR {case['pr']} — {case['set']}\n\nLook for: {case['look_for']}\n")
-        for name in sorted(os.listdir(d)):
+        for name in sorted(f for f in os.listdir(d) if f.endswith(".json")):  # not .pending or .tmp
             with open(os.path.join(d, name), encoding="utf-8") as f:
                 rec = json.load(f)
             text = rec.get("text", "")
@@ -286,25 +299,37 @@ def score(args):
           "review time. Trusted facts were read at replay time.")
 
 
+def _int_in(lo, hi=None):
+    """An integer option at least lo, and at most hi where the harness itself has a range
+    (context lines, facts size, output budget mirror the workflow inputs' own checks)."""
+    def parse(text):
+        value = int(text)
+        if value < lo or (hi is not None and value > hi):
+            raise argparse.ArgumentTypeError(f"must be {lo} or more" + (f" and at most {hi}" if hi else "")
+                                             + f", got {value}")
+        return value
+    return parse
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
     f = sub.add_parser("fetch")
     f.add_argument("--cases", required=True)
     f.add_argument("--repo-dir", required=True, help="a local clone of the cases' repository")
-    f.add_argument("--context-lines", type=int, required=True, help="as the consumer's diff-context-lines")
-    f.add_argument("--cap-kb", type=int, required=True, help="as the consumer's diff-size-cap-kb")
+    f.add_argument("--context-lines", type=_int_in(0, 200), required=True, help="as the consumer's diff-context-lines")
+    f.add_argument("--cap-kb", type=_int_in(1), required=True, help="as the consumer's diff-size-cap-kb")
     f.add_argument("--facts-file", help="a repo-facts file to give the seats, as repo-facts-path would")
-    f.add_argument("--facts-max-kb", type=int, help="as the consumer's repo-facts-max-kb; required with --facts-file")
+    f.add_argument("--facts-max-kb", type=_int_in(1, 256), help="as the consumer's repo-facts-max-kb; required with --facts-file")
     f.add_argument("--work", required=True)
     r = sub.add_parser("run")
     r.add_argument("--work", required=True)
     r.add_argument("--prompts-dir", required=True, help="a checkout of the prompts repo at the ref to test")
     r.add_argument("--pack", required=True)
     r.add_argument("--seats", required=True, help="seat=model pairs, comma-separated")
-    r.add_argument("--runs", type=int, required=True, help="calls per case per seat; output varies run to run")
-    r.add_argument("--max-output-tokens", type=int, required=True)
-    r.add_argument("--max-calls", type=int, required=True,
+    r.add_argument("--runs", type=_int_in(1), required=True, help="calls per case per seat; output varies run to run")
+    r.add_argument("--max-output-tokens", type=_int_in(1000, 128000), required=True)
+    r.add_argument("--max-calls", type=_int_in(1), required=True,
                    help="refuse to start if the worst case (unrecorded runs x 3 attempts) exceeds this many requests")
     r.add_argument("--yes", action="store_true", help="spend: without it, only the plan is printed")
     s = sub.add_parser("score")

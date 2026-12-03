@@ -100,8 +100,15 @@ class Resume(unittest.TestCase):
         import shutil
         shutil.copytree(os.path.join(case, "inputs"), os.path.join(d, "inputs"))
         os.makedirs(os.path.join(d, "runs"))
-        open(os.path.join(d, "runs", "openai-1.json.pending"), "w").close()   # interrupted
-        with open(os.path.join(d, "runs", "openai-2.json"), "w") as f:          # already done
+        prompts = os.path.join(case, "inputs", "prompts")
+        url, payload = replay.build(d, "openai", "m", prompts, "security", 32000)
+        first, second = (replay.run_path(d, "openai", url, payload, i) for i in (1, 2))
+        open(first + ".pending", "w").close()   # interrupted mid-call
+        with open(second, "w") as f:            # already recorded
+            json.dump({"status": "ok"}, f)
+        # A record of a different request (another model) must not count as done.
+        _, other = replay.build(d, "openai", "other-model", prompts, "security", 32000)
+        with open(replay.run_path(d, "openai", url, other, 1), "w") as f:
             json.dump({"status": "ok"}, f)
         calls = []
         saved_call, saved_key = replay.seat.call_vendor, os.environ.get("OPENAI_API_KEY")
@@ -122,18 +129,51 @@ class Resume(unittest.TestCase):
                 os.environ["OPENAI_API_KEY"] = saved_key
         self.assertEqual(len(calls), 1)
         self.assertIn("interrupted earlier mid-call", out.getvalue())
-        self.assertEqual(sorted(os.listdir(os.path.join(d, "runs"))), ["openai-1.json", "openai-2.json"])
+        left = sorted(os.listdir(os.path.join(d, "runs")))
+        self.assertIn(os.path.basename(first), left)
+        self.assertIn(os.path.basename(second), left)
+        self.assertFalse([f for f in left if not f.endswith(".json")], left)
+        with open(first, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["request_sha256"], replay.request_key(url, payload))
+
+
+class ScoreSkipsMarkers(unittest.TestCase):
+    def test_pending_and_tmp_files_are_not_read_as_records(self):
+        work = tempfile.mkdtemp()
+        runs = os.path.join(work, "pr-1", "runs")
+        os.makedirs(runs)
+        open(os.path.join(runs, "openai-abc-1.json.pending"), "w").close()
+        open(os.path.join(runs, "openai-abc-2.json.tmp"), "w").close()
+        cases = os.path.join(work, "cases.json")
+        with open(cases, "w", encoding="utf-8") as f:
+            json.dump({"repository": "o/r", "cases": [
+                {"pr": 1, "set": "benign", "look_for": "-", "hints": [], "source": "t"}]}, f)
+        with redirect_stdout(io.StringIO()):
+            replay.main(["score", "--cases", cases, "--work", work])
+
+
+class OptionRanges(unittest.TestCase):
+    def test_a_negative_cap_is_refused(self):
+        with redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+            from contextlib import redirect_stderr
+            with redirect_stderr(io.StringIO()):
+                replay.main(["fetch", "--cases", "c", "--repo-dir", ".", "--context-lines", "3",
+                             "--cap-kb", "-1", "--work", "w"])
 
 
 class SpendGuard(unittest.TestCase):
+    CASE = os.path.join(CASES, "openai_ok_facts")
+
     def _work(self, n):
+        import shutil
         work = tempfile.mkdtemp()
         for i in range(n):
-            os.makedirs(os.path.join(work, f"pr-{i}"))
+            shutil.copytree(os.path.join(self.CASE, "inputs"), os.path.join(work, f"pr-{i}", "inputs"))
         return work
 
     def _run(self, *extra):
-        argv = ["run", "--work", self.work, "--prompts-dir", ".", "--pack", "security",
+        argv = ["run", "--work", self.work, "--prompts-dir", os.path.join(self.CASE, "inputs", "prompts"),
+                "--pack", "security",
                 "--seats", "openai=m,xai=m", "--runs", "3", "--max-output-tokens", "32000", *extra]
         with redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as stop:
             replay.main(argv)
