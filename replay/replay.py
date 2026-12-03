@@ -77,6 +77,17 @@ def case_dir(work, pr):
     return os.path.join(work, f"pr-{int(pr)}")
 
 
+def place_facts(ctx, facts_file, max_kb):
+    if facts_file:
+        write_facts(ctx, facts_file, max_kb)
+        return
+    # A re-fetch without facts must not keep sending an earlier fetch's facts.
+    for stale in ("facts.md", "facts.json"):
+        path = os.path.join(ctx, stale)
+        if os.path.exists(path):
+            os.remove(path)
+
+
 def fetch(args):
     doc = load_cases(args.cases)
     repo = doc["repository"]
@@ -134,8 +145,7 @@ def fetch(args):
             json.dump(trusted, f, indent=2)
         with open(os.path.join(d, "inputs", "ctx", "untrusted.json"), "w", encoding="utf-8") as f:
             json.dump({"title": info["title"], "body": info.get("body") or ""}, f)
-        if args.facts_file:
-            write_facts(os.path.join(d, "inputs", "ctx"), args.facts_file, args.facts_max_kb)
+        place_facts(os.path.join(d, "inputs", "ctx"), args.facts_file, args.facts_max_kb)
         print(f"PR {pr}: diff {len(diff.encode())} bytes, {how}")
 
 
