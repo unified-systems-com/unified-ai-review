@@ -45,6 +45,7 @@ import re
 import shutil
 import subprocess  # nosec B404 - runs git and gh with argument lists, no shell
 import sys
+import threading
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "seat"))
 import seat  # noqa: E402  (the production seat program)
@@ -223,13 +224,23 @@ def run(args):
     by_seat = {name: [p for p in plan if p[2] == name] for name in seats}
     # One worker per seat: the seats call different vendors, so they run side by side, and
     # each seat's own calls stay one at a time (Q138b, ruled 2026-12-03).
+    # A failing seat stops the other one before its next call, so a broken run does not keep
+    # spending on the healthy vendor; a call already in flight finishes and is recorded.
+    stop = threading.Event()
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(by_seat)) as pool:
-        for done in [pool.submit(_run_seat, items, args.pack) for items in by_seat.values()]:
-            done.result()  # a worker's exception stops the run here, not silently
+        futures = [pool.submit(_run_seat, items, args.pack, stop) for items in by_seat.values()]
+        for done in concurrent.futures.as_completed(futures):
+            if done.exception() is not None:
+                stop.set()
+        for done in futures:
+            done.result()  # re-raise the failure, so the run ends red and never silently
 
 
-def _run_seat(items, pack):
+def _run_seat(items, pack, stop):
     for c, d, name, model, url, payload, i in items:
+        if stop.is_set():
+            print(f"{name}: stopping, another seat failed", flush=True)
+            return
         out = run_path(d, name, url, payload, i)
         if os.path.exists(out):
             continue  # a recorded run is never sent again

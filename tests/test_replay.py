@@ -289,6 +289,44 @@ class SeatsInParallel(unittest.TestCase):
         work = self._go(call)
         self.assertEqual(len(os.listdir(os.path.join(work, "pr-1", "runs"))), 2)
 
+    def test_a_failing_seat_stops_the_other_before_its_next_call(self):
+        """The healthy seat must not keep spending once the other has failed."""
+        import shutil
+        import threading
+        work = tempfile.mkdtemp()
+        for n in range(4):
+            shutil.copytree(os.path.join(self.CASE, "inputs"), os.path.join(work, f"pr-{n}", "inputs"))
+        failed = threading.Event()
+        xai_calls = []
+
+        def call(url, payload, key):
+            if "openai" in url:
+                failed.set()
+                raise RuntimeError("vendor exploded")
+            failed.wait(10)
+            import time
+            time.sleep(0.2)  # let the failure reach the coordinator before the next call
+            xai_calls.append(1)
+            return None
+
+        saved_call = replay.seat.call_vendor
+        saved = {k: os.environ.get(k) for k in replay.KEY_ENV.values()}
+        replay.seat.call_vendor = call
+        os.environ.update({k: "test" for k in replay.KEY_ENV.values()})
+        try:
+            with redirect_stdout(io.StringIO()), self.assertRaises(RuntimeError):
+                replay.main(["run", "--work", work, "--prompts-dir", os.path.join(self.CASE, "inputs", "prompts"),
+                             "--pack", "security", "--seats", "openai=m,xai=m", "--runs", "1",
+                             "--max-output-tokens", "32000", "--max-calls", "24", "--yes"])
+        finally:
+            replay.seat.call_vendor = saved_call
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        self.assertEqual(len(xai_calls), 1)  # the call in flight finishes; none of the other three start
+
     def test_a_failing_worker_stops_the_run(self):
         def call(url, payload, key):
             raise RuntimeError("vendor exploded")
