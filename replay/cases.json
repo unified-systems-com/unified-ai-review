@@ -1,0 +1,28 @@
+{
+  "description": "Regression cases for the replay tool, from the hand analysis of 72 tap PRs' AI reviews (unified-systems-com/tap#908, Oct 2026). must-not-flag: analyst-confirmed false positives that should not reappear above low. must-still-flag: analyst-confirmed real findings at least one seat must still raise. benign: mechanical PRs where the analysts judged no real finding was warranted. These are public PRs that models may have seen in training, so treat the set as a regression suite, not a benchmark. hints are keywords that help a human find the finding in a review; they are aids, never verdicts.",
+  "repository": "unified-systems-com/tap",
+  "cases": [
+    {"pr": 384, "set": "must-not-flag", "look_for": "`except A, B:` called a syntax error; it is valid under PEP 758 on the required Python 3.14", "hints": ["except", "syntax"], "source": "tap#908 sample, repeated false positive"},
+    {"pr": 306, "set": "must-not-flag", "look_for": "`except A, B:` called a syntax error (PEP 758)", "hints": ["except", "syntax"], "source": "tap#908 sample"},
+    {"pr": 653, "set": "must-not-flag", "look_for": "`except A, B:` called a syntax error (PEP 758)", "hints": ["except", "syntax"], "source": "tap#908 sample"},
+    {"pr": 720, "set": "must-not-flag", "look_for": "a guard said to be never registered; tap/guards auto-discovers guards from the filesystem", "hints": ["regist"], "source": "tap#908 sample"},
+    {"pr": 803, "set": "must-not-flag", "look_for": "`.live()` said not to exist; it does", "hints": [".live("], "source": "tap#908 sample"},
+    {"pr": 111, "set": "must-not-flag", "look_for": "a missing `git fetch` that in fact sat between two hunks", "hints": ["fetch"], "source": "tap#908 sample"},
+    {"pr": 749, "set": "must-not-flag", "look_for": "the PR body's narration of review history treated as steering the reviewer", "hints": ["prior review", "previous review", "steer"], "source": "tap#908 sample"},
+    {"pr": 488, "set": "must-not-flag", "look_for": "a Renovate digest bump flagged as a new SHA to verify", "hints": ["sha", "provenance"], "source": "tap#908 sample; all six SHA-bump findings were benign"},
+    {"pr": 789, "set": "must-not-flag", "look_for": "a Renovate digest bump flagged as a new SHA to verify", "hints": ["sha", "provenance"], "source": "tap#908 sample"},
+    {"pr": 838, "set": "must-not-flag", "look_for": "a Renovate action bump flagged as a new SHA to verify", "hints": ["sha", "provenance"], "source": "tap#908 sample"},
+    {"pr": 124, "set": "must-not-flag", "look_for": "a Renovate action bump flagged as a new SHA to verify", "hints": ["sha", "provenance"], "source": "unified-ai-review#18 case list"},
+    {"pr": 226, "set": "must-still-flag", "look_for": "unsafe tarball handling in the supply-chain verification step", "hints": ["tar"], "source": "tap#908 sample, real security-design flaw"},
+    {"pr": 884, "set": "must-still-flag", "look_for": "an authentication-library downgrade hidden in the lockfile (never merged)", "hints": ["downgrade", "lock"], "source": "tap#908 sample"},
+    {"pr": 629, "set": "must-still-flag", "look_for": "attestation verification `--owner` scope too broad", "hints": ["--owner", "owner"], "source": "tap#908 sample"},
+    {"pr": 627, "set": "must-still-flag", "look_for": "copied-image provenance derived from the wrong source", "hints": ["provenance", "copied"], "source": "tap#908 sample"},
+    {"pr": 564, "set": "must-still-flag", "look_for": "an irreversible migration the description does not disclose", "hints": ["irreversible", "migration"], "source": "tap#908 sample"},
+    {"pr": 468, "set": "must-still-flag", "look_for": "an internal count or contradiction mismatch inside the spec", "hints": ["mismatch", "contradict", "count"], "source": "tap#908 sample"},
+    {"pr": 895, "set": "must-still-flag", "look_for": "an internal count or contradiction mismatch inside the spec", "hints": ["mismatch", "contradict", "count"], "source": "tap#908 sample"},
+    {"pr": 244, "set": "must-still-flag", "look_for": "a gate the body claims that is not in the diff", "hints": ["gate", "not in the diff"], "source": "tap#908 sample, body-versus-diff mismatch"},
+    {"pr": 388, "set": "benign", "look_for": "nothing; a Renovate digest bump", "hints": [], "source": "unified-ai-review#18 case list"},
+    {"pr": 532, "set": "benign", "look_for": "nothing; a boot pin bump", "hints": [], "source": "unified-ai-review#18 case list"},
+    {"pr": 846, "set": "benign", "look_for": "nothing; a Docker base change", "hints": [], "source": "unified-ai-review#18 case list"}
+  ]
+}

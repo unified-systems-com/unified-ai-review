@@ -39,6 +39,16 @@ the checkout is at that SHA, and runs the script, so a consumer's pin fixes the 
 The same functions build a replay tool's requests. `tests/` replays recorded vendor responses
 through it: `python3 -m unittest discover -s tests`.
 
+**Replay** (`replay/replay.py`, manual only) re-runs recorded pull requests through the seats with the
+same `seat.py` functions, then summarises each seat's findings against `replay/cases.json`: known
+false positives that must not come back, known real findings that must still be raised, and benign
+PRs. It is how a prompt, context or model change is judged against data rather than by reading
+output. `fetch` builds each case's diff and trusted facts (no vendor calls); `run` states the call
+count first and spends only with `--yes` under a `--max-calls` ceiling, reading keys from
+`OPENAI_API_KEY` / `XAI_API_KEY`; `score` prints a summary for a human to confirm. Every option is
+explicit; there are no defaults to inherit by accident. Run records stay in the work directory and
+are never committed.
+
 ## Consuming it
 
 Two thin shims in your repo. Pin everything by full commit SHA — the machinery, and your prompts.
