@@ -29,7 +29,10 @@ against its first parent at review time; `fetch` diffs the recorded merge commit
 against its first parent, which is the same change unless the base moved under the
 PR between its last review and its merge. A PR that never merged is diffed head against its
 merge base with the recorded base. Trusted facts are read now, not at review
-time, so `draft` and the commit list reflect the merged PR.
+time, so `draft` and the commit list reflect the merged PR. Two exceptions are declared per
+case: `body_as_of` reads the body as it stood at that time from its edit history (the diff is
+still the final one), and `author_at_review` states an author whose account was since deleted,
+which GitHub now reports as `ghost`.
 
 PR titles, bodies and diffs are attacker-controlled text. They are written to files and
 passed to the seats as data; they never reach a shell command or a file name (file names
@@ -60,11 +63,20 @@ POLICY_SURFACE = {
     "body-not-evidence": re.compile(r"(body|description).{0,40}(not evidence|unverifiable|claims? (prior|previous) review)", re.I),
     "new-sha-verify": re.compile(r"(new|unfamiliar|bumped?).{0,30}\bsha\b.{0,60}(verify|provenance|confirm)", re.I),
 }
-FINDING = re.compile(r"^\s*(?:#{2,4}\s*|[-*]\s*\*\*)\s*(critical|high|medium|low)\b\s*[—:-]?\s*(.*)$", re.I | re.M)
+# A finding opens a line with its severity, in any of the shapes the seats write: a heading
+# (`### medium — x`), a numbered or bulleted item (`1. **High — x.**`, `- **Low — x**`), a bold
+# lead (`**Medium — x.**`, `**medium** — x`, `**[medium] x**`) or a plain label (`medium: x`).
+# The severity must be set off by a separator, a closing bracket or closing bold, so a sentence
+# that merely starts with "High" or "Low" is not read as a finding.
+FINDING = re.compile(
+    r"^[ \t]*(?:#{2,4}[ \t]*)?(?:\d+[.)][ \t]*)?(?:[-*][ \t]+)?(?P<open>\*\*)?[ \t]*(?P<bracket>\[)?"
+    r"(?P<sev>critical|high|medium|low)\b(?(bracket)\])(?P<close>[ \t]*\*\*)?[ \t]*(?P<sep>[—–:-])?[ \t]*(?P<title>.*)$",
+    re.I | re.M)
 # A finding's section also ends at the review's closing material, so a hint in the
 # verdict line or the rejected list is not credited to the last finding.
 SECTION_END = re.compile(r"^\s*(?:[-*]\s*)?(?:\*\*)?\s*(?:verdict|considered and rejected|could not review|not reviewed)\b", re.I | re.M)
 CUT_OFF = "REVIEW CUT OFF"
+ISO_TIME = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
 
 
 def _run(args, **kw):
@@ -79,7 +91,31 @@ def load_cases(path):
             raise SystemExit(f"case {case['pr']}: set must be one of {SETS}, got {case['set']!r}")
         if not isinstance(case["pr"], int):
             raise SystemExit(f"case {case['pr']!r}: pr must be an integer")
+        at = case.get("author_at_review")
+        if at is not None and not (isinstance(at, dict) and {"author", "author_association", "source"} <= at.keys()):
+            raise SystemExit(f"case {case['pr']}: author_at_review needs author, author_association and source")
+        if "body_as_of" in case and not ISO_TIME.match(str(case["body_as_of"])):
+            raise SystemExit(f"case {case['pr']}: body_as_of must be a UTC time like 2026-09-18T00:03:43Z")
     return doc
+
+
+def body_as_of(repo, pr, when, current):
+    """The PR body as it read at `when`, from its edit history. Each edit holds the whole body,
+    and the first holds the body as opened. With no edits the body never changed."""
+    owner, name = repo.split("/", 1)
+    query = ("query($o:String!,$n:String!,$pr:Int!){repository(owner:$o,name:$n){pullRequest(number:$pr)"
+             "{userContentEdits(first:100){totalCount nodes{editedAt diff}}}}}")
+    out = json.loads(_run(["gh", "api", "graphql", "-f", f"query={query}", "-f", f"o={owner}",
+                           "-f", f"n={name}", "-F", f"pr={int(pr)}"]).stdout)
+    edits = out["data"]["repository"]["pullRequest"]["userContentEdits"]
+    if edits["totalCount"] == 0:
+        return current
+    if edits["totalCount"] > len(edits["nodes"]):
+        raise SystemExit(f"PR {pr}: {edits['totalCount']} body edits, more than one page; extend body_as_of")
+    before = [e for e in edits["nodes"] if e["editedAt"] <= when]  # ISO UTC strings order as times
+    if not before:
+        raise SystemExit(f"PR {pr}: no body existed at {when}")
+    return max(before, key=lambda e: e["editedAt"])["diff"] or ""
 
 
 def case_dir(work, pr):
@@ -133,11 +169,20 @@ def fetch(args):
                 "Truncation is review-relevant: the tail of this PR was not seen.\n")
         with open(os.path.join(d, "inputs", "diff", "diff.patch"), "w", encoding="utf-8") as f:
             f.write(diff)
-        author = info["user"]["login"]
-        try:
-            created = json.loads(_run(["gh", "api", f"users/{author}"]).stdout)["created_at"]
-        except subprocess.CalledProcessError:
-            created = "unknown"
+        author, association = info["user"]["login"], info["author_association"]
+        at_review = case.get("author_at_review")
+        if at_review:
+            # The account the review saw is gone, so the case states it, with where that came from.
+            author, association = at_review["author"], at_review["author_association"]
+            created = at_review.get("author_account_created", "unknown")
+        elif author == "ghost":
+            raise SystemExit(f"PR {pr}: its author's account was deleted and now reads as ghost, which no "
+                             "review saw; declare author_at_review in the case")
+        else:
+            try:
+                created = json.loads(_run(["gh", "api", f"users/{author}"]).stdout)["created_at"]
+            except subprocess.CalledProcessError:
+                created = "unknown"
         commits = json.loads(_run(["gh", "api", "--paginate", "--slurp",
                                    f"repos/{repo}/pulls/{pr}/commits?per_page=100"]).stdout)
         commits = [{"sha": c["sha"], "signature_verified": bool((c["commit"].get("verification") or {}).get("verified"))}
@@ -145,7 +190,7 @@ def fetch(args):
         trusted = {  # the context job's shape (review.yml)
             "pr_number": info["number"], "repository": repo, "head_repo": info["head"]["repo"]["full_name"]
             if info["head"].get("repo") else None, "head_sha": info["head"]["sha"], "base_ref": info["base"]["ref"],
-            "base_sha": info["base"]["sha"], "author": author, "author_association": info["author_association"],
+            "base_sha": info["base"]["sha"], "author": author, "author_association": association,
             "author_account_created": created, "changed_files": info["changed_files"],
             "additions": info["additions"], "deletions": info["deletions"], "draft": info["draft"],
             "commits_listed": len(commits), "commits": commits,
@@ -153,7 +198,10 @@ def fetch(args):
         with open(os.path.join(d, "inputs", "ctx", "trusted.json"), "w", encoding="utf-8") as f:
             json.dump(trusted, f, indent=2)
         with open(os.path.join(d, "inputs", "ctx", "untrusted.json"), "w", encoding="utf-8") as f:
-            json.dump({"title": info["title"], "body": info.get("body") or ""}, f)
+            body = info.get("body") or ""
+            if case.get("body_as_of"):
+                body = body_as_of(repo, pr, case["body_as_of"], body)
+            json.dump({"title": info["title"], "body": body}, f)
         place_facts(os.path.join(d, "inputs", "ctx"), args.facts_file, args.facts_max_kb)
         print(f"PR {pr}: diff {len(diff.encode())} bytes, {how}")
 
@@ -315,14 +363,18 @@ def seed(args):
 def findings(text):
     """[(severity, title, section)]: each finding with the text from its heading to the next."""
     text = text or ""
-    found = list(FINDING.finditer(text))
+    found = [m for m in FINDING.finditer(text)
+             if m.group("sep") or m.group("bracket") or (m.group("open") and m.group("close"))]
     out = []
     for n, m in enumerate(found):
         end = found[n + 1].start() if n + 1 < len(found) else len(text)
         stop = SECTION_END.search(text, m.end(), end)
         if stop:
             end = stop.start()
-        out.append((m.group(1).lower(), m.group(2).strip(), text[m.start():end]))
+        title = m.group("title")
+        if m.group("open") and not m.group("close"):  # `**Medium — title.** body`: the title is the bold run
+            title = title.split("**", 1)[0]
+        out.append((m.group("sev").lower(), title.strip().strip("*").strip(), text[m.start():end]))
     return out
 
 
@@ -377,7 +429,8 @@ def score(args):
               f"by severity: {t['sev']}")
     print("\nFidelity: a merge-commit PR is diffed merge commit against first parent, a squash- or "
           "rebase-merged or unmerged PR head against its merge base; capture used the PR's test merge at "
-          "review time. Trusted facts were read at replay time.")
+          "review time. Trusted facts were read at replay time, except a case's declared body_as_of and "
+          "author_at_review.")
 
 
 def _int_in(lo, hi=None):
