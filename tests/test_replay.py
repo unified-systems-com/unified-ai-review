@@ -380,10 +380,10 @@ class ReviewTimeFacts(unittest.TestCase):
         {"editedAt": "2026-09-17T23:59:37Z", "diff": "opened body"}]}}}}}
 
     def _fetch(self, case, author="ghost"):
-        import subprocess
+        import subprocess  # nosec B404 - builds fake results; nothing is run
         from unittest import mock
         info = {"number": 1, "title": "t", "body": "edited body", "merged_at": None, "merge_commit_sha": None,
-                "user": {"login": author}, "author_association": "NONE", "draft": False,
+                "user": {"login": author} if author else None, "author_association": "NONE", "draft": False,
                 "head": {"sha": "h" * 40, "repo": {"full_name": "o/r"}}, "base": {"sha": "b" * 40, "ref": "main"},
                 "changed_files": 1, "additions": 1, "deletions": 0}
 
@@ -399,7 +399,7 @@ class ReviewTimeFacts(unittest.TestCase):
                 out = json.dumps({"created_at": "2020-01-01T00:00:00Z"})
             elif "merge-base" in args:
                 out = "b" * 40
-            return subprocess.CompletedProcess(args, 0, out, "")
+            return subprocess.CompletedProcess(args, 0, out, "")  # nosemgrep - a result object; nothing is run
 
         work, cases = tempfile.mkdtemp(), os.path.join(tempfile.mkdtemp(), "cases.json")
         with open(cases, "w", encoding="utf-8") as f:
@@ -433,7 +433,32 @@ class ReviewTimeFacts(unittest.TestCase):
         _, untrusted = self._fetch({"body_as_of": "2026-09-18T00:03:43Z"}, author="someone")
         self.assertEqual(untrusted["body"], "opened body")
 
+    def test_a_declaration_cannot_replace_a_live_author(self):
+        with self.assertRaises(SystemExit) as stop:
+            self._fetch({"author_at_review": {"author": "app[bot]", "author_association": "CONTRIBUTOR",
+                                              "source": "s"}}, author="someone")
+        self.assertIn("only for an author GitHub now reports as deleted", str(stop.exception))
+
+    def test_a_deleted_author_reported_as_null_is_ghost(self):
+        with self.assertRaises(SystemExit) as stop:
+            self._fetch({}, author=None)
+        self.assertIn("author_at_review", str(stop.exception))
+
+    def test_an_edit_history_that_is_not_whole_bodies_is_refused(self):
+        saved = self.EDITS
+        self.EDITS = {"data": {"repository": {"pullRequest": {"userContentEdits": {"totalCount": 1, "nodes": [
+            {"editedAt": "2026-09-18T00:48:42Z", "diff": "@@ -1 +1 @@ a summary, not the body"}]}}}}}
+        try:
+            with self.assertRaises(SystemExit) as stop:
+                self._fetch({"body_as_of": "2026-09-18T00:50:00Z"}, author="someone")
+        finally:
+            self.EDITS = saved
+        self.assertIn("cannot be read as whole bodies", str(stop.exception))
+
     def test_a_malformed_declaration_is_refused_before_any_fetch(self):
-        for bad in ({"body_as_of": "yesterday"}, {"author_at_review": {"author": "x"}}):
-            with self.subTest(bad=bad), self.assertRaises(SystemExit):
-                self._fetch(bad, author="someone")
+        for bad in ({"body_as_of": "yesterday"}, {"author_at_review": {"author": "x"}},
+                    {"author_at_review": {"author": "x", "author_association": "ADMIN", "source": "s"}},
+                    {"author_at_review": {"author": "a b", "author_association": "NONE", "source": "s"}}):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit) as stop:
+                self._fetch(bad, author="ghost" if "author_at_review" in bad else "someone")
+            self.assertTrue(str(stop.exception).startswith("case 1:"), stop.exception)  # case loading, not fetch

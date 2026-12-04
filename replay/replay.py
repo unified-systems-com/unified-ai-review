@@ -76,6 +76,10 @@ FINDING = re.compile(
 # verdict line or the rejected list is not credited to the last finding.
 SECTION_END = re.compile(r"^\s*(?:[-*]\s*)?(?:\*\*)?\s*(?:verdict|considered and rejected|could not review|not reviewed)\b", re.I | re.M)
 CUT_OFF = "REVIEW CUT OFF"
+# What GitHub itself can report, so a declaration cannot state an identity no review could have seen.
+LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?$")
+ASSOCIATIONS = {"COLLABORATOR", "CONTRIBUTOR", "FIRST_TIMER", "FIRST_TIME_CONTRIBUTOR", "MANNEQUIN", "MEMBER",
+                "NONE", "OWNER"}
 ISO_TIME = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
 
 
@@ -92,8 +96,10 @@ def load_cases(path):
         if not isinstance(case["pr"], int):
             raise SystemExit(f"case {case['pr']!r}: pr must be an integer")
         at = case.get("author_at_review")
-        if at is not None and not (isinstance(at, dict) and {"author", "author_association", "source"} <= at.keys()):
-            raise SystemExit(f"case {case['pr']}: author_at_review needs author, author_association and source")
+        if at is not None and not (isinstance(at, dict) and {"author", "author_association", "source"} <= at.keys()
+                                   and LOGIN.match(str(at["author"])) and at["author_association"] in ASSOCIATIONS):
+            raise SystemExit(f"case {case['pr']}: author_at_review needs a GitHub login as author, an "
+                             f"author_association from {sorted(ASSOCIATIONS)}, and a source")
         if "body_as_of" in case and not ISO_TIME.match(str(case["body_as_of"])):
             raise SystemExit(f"case {case['pr']}: body_as_of must be a UTC time like 2026-09-18T00:03:43Z")
     return doc
@@ -112,6 +118,11 @@ def body_as_of(repo, pr, when, current):
         return current
     if edits["totalCount"] > len(edits["nodes"]):
         raise SystemExit(f"PR {pr}: {edits['totalCount']} body edits, more than one page; extend body_as_of")
+    newest = max(edits["nodes"], key=lambda e: e["editedAt"])
+    if (newest["diff"] or "") != current:
+        # The whole-body reading of `diff` is checked, not assumed: the newest edit must be today's body.
+        raise SystemExit(f"PR {pr}: its newest body edit is not its current body, so the edit history "
+                         "cannot be read as whole bodies; body_as_of refuses rather than guess")
     before = [e for e in edits["nodes"] if e["editedAt"] <= when]  # ISO UTC strings order as times
     if not before:
         raise SystemExit(f"PR {pr}: no body existed at {when}")
@@ -169,8 +180,11 @@ def fetch(args):
                 "Truncation is review-relevant: the tail of this PR was not seen.\n")
         with open(os.path.join(d, "inputs", "diff", "diff.patch"), "w", encoding="utf-8") as f:
             f.write(diff)
-        author, association = info["user"]["login"], info["author_association"]
+        author, association = (info.get("user") or {}).get("login") or "ghost", info["author_association"]
         at_review = case.get("author_at_review")
+        if at_review and author != "ghost":
+            raise SystemExit(f"PR {pr}: author_at_review is only for an author GitHub now reports as deleted "
+                             f"(ghost); this PR's author is live as {author}")
         if at_review:
             # The account the review saw is gone, so the case states it, with where that came from.
             author, association = at_review["author"], at_review["author_association"]
