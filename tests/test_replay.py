@@ -77,13 +77,15 @@ class Scoring(unittest.TestCase):
                 "**medium — the gate resolves the tag twice.** body\n"
                 "**[medium] The PR performs an undisclosed deletion.**\n"
                 "medium: `:latest` is a new index.\n"
-                "low: the tests do not run the gate under the runner's shell.\n")
+                "low: the tests do not run the gate under the runner's shell.\n"
+                "- medium - a plain hyphen with spaces separates.\n")
         self.assertEqual([f[0] for f in replay.findings(text)],
-                         ["high", "medium", "medium", "medium", "medium", "medium", "low"])
+                         ["high", "medium", "medium", "medium", "medium", "medium", "low", "medium"])
         self.assertEqual(replay.findings(text)[0][1], "The gate verifies one index and promotes another.")
 
     def test_a_sentence_that_starts_with_a_severity_word_is_not_a_finding(self):
-        text = "High availability is out of scope here.\nLow risk overall; nothing to raise.\n**Highlights** follow.\n"
+        text = ("High availability is out of scope here.\nLow risk overall; nothing to raise.\n**Highlights** follow.\n"
+                "Medium-term maintenance remains out of scope.\nHigh-level: the diff is small.\n")
         self.assertEqual(replay.findings(text), [])
 
     def test_policy_surface_matches(self):
@@ -419,10 +421,9 @@ class ReviewTimeFacts(unittest.TestCase):
         self.assertIn("author_at_review", str(stop.exception))
 
     def test_a_declared_author_is_what_the_seats_see(self):
-        trusted, _ = self._fetch({"author_at_review": {
-            "author": "app[bot]", "author_association": "CONTRIBUTOR", "source": "commits"}})
+        trusted, _ = self._fetch({"author_at_review": {"author": "app[bot]", "source": "commits"}})
         self.assertEqual((trusted["author"], trusted["author_association"], trusted["author_account_created"]),
-                         ("app[bot]", "CONTRIBUTOR", "unknown"))
+                         ("app[bot]", "NONE", "unknown"))  # the association is GitHub's, never declared
 
     def test_a_live_author_is_read_as_before(self):
         trusted, untrusted = self._fetch({}, author="someone")
@@ -435,8 +436,7 @@ class ReviewTimeFacts(unittest.TestCase):
 
     def test_a_declaration_cannot_replace_a_live_author(self):
         with self.assertRaises(SystemExit) as stop:
-            self._fetch({"author_at_review": {"author": "app[bot]", "author_association": "CONTRIBUTOR",
-                                              "source": "s"}}, author="someone")
+            self._fetch({"author_at_review": {"author": "app[bot]", "source": "s"}}, author="someone")
         self.assertIn("only for an author GitHub now reports as deleted", str(stop.exception))
 
     def test_a_deleted_author_reported_as_null_is_ghost(self):
@@ -457,8 +457,9 @@ class ReviewTimeFacts(unittest.TestCase):
 
     def test_a_malformed_declaration_is_refused_before_any_fetch(self):
         for bad in ({"body_as_of": "yesterday"}, {"author_at_review": {"author": "x"}},
-                    {"author_at_review": {"author": "x", "author_association": "ADMIN", "source": "s"}},
-                    {"author_at_review": {"author": "a b", "author_association": "NONE", "source": "s"}}):
+                    {"author_at_review": {"author": "x", "author_association": "OWNER", "source": "s"}},
+                    {"author_at_review": {"author": "x", "source": None}},
+                    {"author_at_review": {"author": "a b", "source": "s"}}):
             with self.subTest(bad=bad), self.assertRaises(SystemExit) as stop:
                 self._fetch(bad, author="ghost" if "author_at_review" in bad else "someone")
             self.assertTrue(str(stop.exception).startswith("case 1:"), stop.exception)  # case loading, not fetch

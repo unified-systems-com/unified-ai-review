@@ -31,8 +31,8 @@ PR between its last review and its merge. A PR that never merged is diffed head 
 merge base with the recorded base. Trusted facts are read now, not at review
 time, so `draft` and the commit list reflect the merged PR. Two exceptions are declared per
 case: `body_as_of` reads the body as it stood at that time from its edit history (the diff is
-still the final one), and `author_at_review` states an author whose account was since deleted,
-which GitHub now reports as `ghost`.
+still the final one), and `author_at_review` states the login of an author whose account was
+since deleted, which GitHub now reports as `ghost`; the association stays as GitHub reports it.
 
 PR titles, bodies and diffs are attacker-controlled text. They are written to files and
 passed to the seats as data; they never reach a shell command or a file name (file names
@@ -67,19 +67,18 @@ POLICY_SURFACE = {
 # (`### medium — x`), a numbered or bulleted item (`1. **High — x.**`, `- **Low — x**`), a bold
 # lead (`**Medium — x.**`, `**medium** — x`, `**[medium] x**`) or a plain label (`medium: x`).
 # The severity must be set off by a separator, a closing bracket or closing bold, so a sentence
-# that merely starts with "High" or "Low" is not read as a finding.
+# that merely starts with "High" or "Low" is not read as a finding. A plain hyphen separates only
+# with spaces round it (`medium - x`), so `Medium-term ...` stays prose.
 FINDING = re.compile(
     r"^[ \t]*(?:#{2,4}[ \t]*)?(?:\d+[.)][ \t]*)?(?:[-*][ \t]+)?(?P<open>\*\*)?[ \t]*(?P<bracket>\[)?"
-    r"(?P<sev>critical|high|medium|low)\b(?(bracket)\])(?P<close>[ \t]*\*\*)?[ \t]*(?P<sep>[—–:-])?[ \t]*(?P<title>.*)$",
+    r"(?P<sev>critical|high|medium|low)\b(?(bracket)\])(?P<close>[ \t]*\*\*)?(?P<sep>[ \t]*[—–:]|[ \t]+-[ \t])?[ \t]*(?P<title>.*)$",
     re.I | re.M)
 # A finding's section also ends at the review's closing material, so a hint in the
 # verdict line or the rejected list is not credited to the last finding.
 SECTION_END = re.compile(r"^\s*(?:[-*]\s*)?(?:\*\*)?\s*(?:verdict|considered and rejected|could not review|not reviewed)\b", re.I | re.M)
 CUT_OFF = "REVIEW CUT OFF"
-# What GitHub itself can report, so a declaration cannot state an identity no review could have seen.
+# A login GitHub itself could report, so a declaration cannot name an identity no review could have seen.
 LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?$")
-ASSOCIATIONS = {"COLLABORATOR", "CONTRIBUTOR", "FIRST_TIMER", "FIRST_TIME_CONTRIBUTOR", "MANNEQUIN", "MEMBER",
-                "NONE", "OWNER"}
 ISO_TIME = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
 
 
@@ -96,10 +95,10 @@ def load_cases(path):
         if not isinstance(case["pr"], int):
             raise SystemExit(f"case {case['pr']!r}: pr must be an integer")
         at = case.get("author_at_review")
-        if at is not None and not (isinstance(at, dict) and {"author", "author_association", "source"} <= at.keys()
-                                   and LOGIN.match(str(at["author"])) and at["author_association"] in ASSOCIATIONS):
-            raise SystemExit(f"case {case['pr']}: author_at_review needs a GitHub login as author, an "
-                             f"author_association from {sorted(ASSOCIATIONS)}, and a source")
+        if at is not None and not (isinstance(at, dict) and set(at) == {"author", "source"}
+                                   and LOGIN.match(str(at["author"])) and isinstance(at["source"], str) and at["source"].strip()):
+            raise SystemExit(f"case {case['pr']}: author_at_review states exactly a GitHub login as author and "
+                             "the source it was read from; the association is never declared")
         if "body_as_of" in case and not ISO_TIME.match(str(case["body_as_of"])):
             raise SystemExit(f"case {case['pr']}: body_as_of must be a UTC time like 2026-09-18T00:03:43Z")
     return doc
@@ -186,9 +185,10 @@ def fetch(args):
             raise SystemExit(f"PR {pr}: author_at_review is only for an author GitHub now reports as deleted "
                              f"(ghost); this PR's author is live as {author}")
         if at_review:
-            # The account the review saw is gone, so the case states it, with where that came from.
-            author, association = at_review["author"], at_review["author_association"]
-            created = at_review.get("author_account_created", "unknown")
+            # The account the review saw is gone, so the case states its login, with where that came
+            # from. Only the login: the association stays what GitHub reports, and the account's age
+            # is unknown, because neither can be recovered for a deleted account.
+            author, created = at_review["author"], "unknown"
         elif author == "ghost":
             raise SystemExit(f"PR {pr}: its author's account was deleted and now reads as ghost, which no "
                              "review saw; declare author_at_review in the case")
