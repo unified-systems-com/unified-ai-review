@@ -67,6 +67,27 @@ class Scoring(unittest.TestCase):
                 "- **Low — nit**\nVerdict: done\n")
         self.assertEqual([f[0] for f in replay.findings(text)], ["high", "medium", "low"])
 
+    def test_findings_read_every_shape_the_seats_write(self):
+        # Shapes copied from the baseline run's reviews (replay run 47226309446), which the
+        # earlier pattern read as zero findings.
+        text = ("Risk ranking: workflows first.\n\n"
+                "1. **High — The gate verifies one index and promotes another.** body\n"
+                "**Medium — Private mode does not make an overwrite safe.** body\n"
+                "**medium** — An undisclosed allauth bump.\n"
+                "**medium — the gate resolves the tag twice.** body\n"
+                "**[medium] The PR performs an undisclosed deletion.**\n"
+                "medium: `:latest` is a new index.\n"
+                "low: the tests do not run the gate under the runner's shell.\n"
+                "- medium - a plain hyphen with spaces separates.\n")
+        self.assertEqual([f[0] for f in replay.findings(text)],
+                         ["high", "medium", "medium", "medium", "medium", "medium", "low", "medium"])
+        self.assertEqual(replay.findings(text)[0][1], "The gate verifies one index and promotes another.")
+
+    def test_a_sentence_that_starts_with_a_severity_word_is_not_a_finding(self):
+        text = ("High availability is out of scope here.\nLow risk overall; nothing to raise.\n**Highlights** follow.\n"
+                "Medium-term maintenance remains out of scope.\nHigh-level: the diff is small.\n")
+        self.assertEqual(replay.findings(text), [])
+
     def test_policy_surface_matches(self):
         self.assertIn("new-sha-verify", replay.policy_hits("New SHA pin: verify provenance before merge"))
         self.assertEqual(replay.policy_hits("The parser drops the last row."), [])
@@ -297,24 +318,38 @@ class SeatsInParallel(unittest.TestCase):
         for n in range(4):
             shutil.copytree(os.path.join(self.CASE, "inputs"), os.path.join(work, f"pr-{n}", "inputs"))
         failed = threading.Event()
+        xai_in_flight = threading.Event()
         xai_calls = []
 
         def call(url, payload, key):
             if "openai" in url:
+                xai_in_flight.wait(10)  # fail only once the healthy seat has a call in flight
                 failed.set()
                 raise RuntimeError("vendor exploded")
+            xai_in_flight.set()
             failed.wait(10)
-            import time
-            time.sleep(0.2)  # let the failure reach the coordinator before the next call
+            # Finish only once the run has raised its stop flag, so the next-call check is
+            # tested, not a race against a sleep (a fixed 0.2 s sleep failed under load).
+            stops[0].wait(10)
             xai_calls.append(1)
             return None
+
+        stops = []
+
+        class SpyEvent(threading.Event):
+            def __init__(self):
+                super().__init__()
+                stops.append(self)
 
         saved_call = replay.seat.call_vendor
         saved = {k: os.environ.get(k) for k in replay.KEY_ENV.values()}
         replay.seat.call_vendor = call
         os.environ.update({k: "test" for k in replay.KEY_ENV.values()})
+        from unittest import mock
         try:
-            with redirect_stdout(io.StringIO()), self.assertRaises(RuntimeError):
+            # The run's stop flag is the first Event it makes; the seat threads are started after it.
+            with redirect_stdout(io.StringIO()), self.assertRaises(RuntimeError), \
+                    mock.patch.object(replay.threading, "Event", SpyEvent):
                 replay.main(["run", "--work", work, "--prompts-dir", os.path.join(self.CASE, "inputs", "prompts"),
                              "--pack", "security", "--seats", "openai=m,xai=m", "--runs", "1",
                              "--max-output-tokens", "32000", "--max-calls", "24", "--yes"])
@@ -337,3 +372,94 @@ class SeatsInParallel(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReviewTimeFacts(unittest.TestCase):
+    """A case can state the body and the author as the review saw them."""
+
+    EDITS = {"data": {"repository": {"pullRequest": {"userContentEdits": {"totalCount": 2, "nodes": [
+        {"editedAt": "2026-09-18T00:48:42Z", "diff": "edited body"},
+        {"editedAt": "2026-09-17T23:59:37Z", "diff": "opened body"}]}}}}}
+
+    def _fetch(self, case, author="ghost"):
+        import subprocess  # nosec B404 - builds fake results; nothing is run
+        from unittest import mock
+        info = {"number": 1, "title": "t", "body": "edited body", "merged_at": None, "merge_commit_sha": None,
+                "user": {"login": author} if author else None, "author_association": "NONE", "draft": False,
+                "head": {"sha": "h" * 40, "repo": {"full_name": "o/r"}}, "base": {"sha": "b" * 40, "ref": "main"},
+                "changed_files": 1, "additions": 1, "deletions": 0}
+
+        def fake(args, **kw):
+            out = ""
+            if args[:3] == ["gh", "api", "repos/o/r/pulls/1"]:
+                out = json.dumps(info)
+            elif args[:3] == ["gh", "api", "graphql"]:
+                out = json.dumps(self.EDITS)
+            elif "--paginate" in args:
+                out = "[[]]"
+            elif args[:2] == ["gh", "api"]:
+                out = json.dumps({"created_at": "2020-01-01T00:00:00Z"})
+            elif "merge-base" in args:
+                out = "b" * 40
+            return subprocess.CompletedProcess(args, 0, out, "")  # nosemgrep - a result object; nothing is run
+
+        work, cases = tempfile.mkdtemp(), os.path.join(tempfile.mkdtemp(), "cases.json")
+        with open(cases, "w", encoding="utf-8") as f:
+            json.dump({"repository": "o/r", "cases": [
+                {"pr": 1, "set": "benign", "look_for": "-", "hints": [], "source": "t", **case}]}, f)
+        with mock.patch.object(replay, "_run", fake), redirect_stdout(io.StringIO()):
+            replay.main(["fetch", "--cases", cases, "--repo-dir", ".", "--context-lines", "3",
+                         "--cap-kb", "1024", "--work", work])
+        ctx = os.path.join(work, "pr-1", "inputs", "ctx")
+        with open(os.path.join(ctx, "trusted.json"), encoding="utf-8") as f, \
+                open(os.path.join(ctx, "untrusted.json"), encoding="utf-8") as g:
+            return json.load(f), json.load(g)
+
+    def test_a_deleted_author_without_a_declaration_is_refused(self):
+        with self.assertRaises(SystemExit) as stop:
+            self._fetch({})
+        self.assertIn("author_at_review", str(stop.exception))
+
+    def test_a_declared_author_is_what_the_seats_see(self):
+        trusted, _ = self._fetch({"author_at_review": {"author": "app[bot]", "source": "commits"}})
+        self.assertEqual((trusted["author"], trusted["author_association"], trusted["author_account_created"]),
+                         ("app[bot]", "NONE", "unknown"))  # the association is GitHub's, never declared
+
+    def test_a_live_author_is_read_as_before(self):
+        trusted, untrusted = self._fetch({}, author="someone")
+        self.assertEqual((trusted["author"], trusted["author_account_created"]), ("someone", "2020-01-01T00:00:00Z"))
+        self.assertEqual(untrusted["body"], "edited body")
+
+    def test_body_as_of_reads_the_body_the_review_saw(self):
+        _, untrusted = self._fetch({"body_as_of": "2026-09-18T00:03:43Z"}, author="someone")
+        self.assertEqual(untrusted["body"], "opened body")
+
+    def test_a_declaration_cannot_replace_a_live_author(self):
+        with self.assertRaises(SystemExit) as stop:
+            self._fetch({"author_at_review": {"author": "app[bot]", "source": "s"}}, author="someone")
+        self.assertIn("only for an author GitHub now reports as deleted", str(stop.exception))
+
+    def test_a_deleted_author_reported_as_null_is_ghost(self):
+        with self.assertRaises(SystemExit) as stop:
+            self._fetch({}, author=None)
+        self.assertIn("author_at_review", str(stop.exception))
+
+    def test_an_edit_history_that_is_not_whole_bodies_is_refused(self):
+        saved = self.EDITS
+        self.EDITS = {"data": {"repository": {"pullRequest": {"userContentEdits": {"totalCount": 1, "nodes": [
+            {"editedAt": "2026-09-18T00:48:42Z", "diff": "@@ -1 +1 @@ a summary, not the body"}]}}}}}
+        try:
+            with self.assertRaises(SystemExit) as stop:
+                self._fetch({"body_as_of": "2026-09-18T00:50:00Z"}, author="someone")
+        finally:
+            self.EDITS = saved
+        self.assertIn("cannot be read as whole bodies", str(stop.exception))
+
+    def test_a_malformed_declaration_is_refused_before_any_fetch(self):
+        for bad in ({"body_as_of": "yesterday"}, {"author_at_review": {"author": "x"}},
+                    {"author_at_review": {"author": "x", "author_association": "OWNER", "source": "s"}},
+                    {"author_at_review": {"author": "x", "source": None}},
+                    {"author_at_review": {"author": "a b", "source": "s"}}):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit) as stop:
+                self._fetch(bad, author="ghost" if "author_at_review" in bad else "someone")
+            self.assertTrue(str(stop.exception).startswith("case 1:"), stop.exception)  # case loading, not fetch
