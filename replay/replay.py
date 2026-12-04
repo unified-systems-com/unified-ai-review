@@ -68,9 +68,10 @@ POLICY_SURFACE = {
 # lead (`**Medium — x.**`, `**medium** — x`, `**[medium] x**`) or a plain label (`medium: x`).
 # The severity must be set off by a separator, a closing bracket or closing bold, so a sentence
 # that merely starts with "High" or "Low" is not read as a finding. A plain hyphen separates only
-# with spaces round it (`medium - x`), so `Medium-term ...` stays prose.
+# with spaces round it (`medium - x`), so `Medium-term ...` stays prose. A heading that is only the
+# severity (`### Medium`, the title on the next line) is a finding too.
 FINDING = re.compile(
-    r"^[ \t]*(?:#{2,4}[ \t]*)?(?:\d+[.)][ \t]*)?(?:[-*][ \t]+)?(?P<open>\*\*)?[ \t]*(?P<bracket>\[)?"
+    r"^[ \t]*(?P<heading>#{2,4}[ \t]*)?(?:\d+[.)][ \t]*)?(?:[-*][ \t]+)?(?P<open>\*\*)?[ \t]*(?P<bracket>\[)?"
     r"(?P<sev>critical|high|medium|low)\b(?(bracket)\])(?P<close>[ \t]*\*\*)?(?P<sep>[ \t]*[—–:]|[ \t]+-[ \t])?[ \t]*(?P<title>.*)$",
     re.I | re.M)
 # A finding's section also ends at the review's closing material, so a hint in the
@@ -378,7 +379,8 @@ def findings(text):
     """[(severity, title, section)]: each finding with the text from its heading to the next."""
     text = text or ""
     found = [m for m in FINDING.finditer(text)
-             if m.group("sep") or m.group("bracket") or (m.group("open") and m.group("close"))]
+             if m.group("sep") or m.group("bracket") or (m.group("open") and m.group("close"))
+             or (m.group("heading") and not m.group("title").strip())]
     out = []
     for n, m in enumerate(found):
         end = found[n + 1].start() if n + 1 < len(found) else len(text)

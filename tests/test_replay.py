@@ -83,6 +83,11 @@ class Scoring(unittest.TestCase):
                          ["high", "medium", "medium", "medium", "medium", "medium", "low", "medium"])
         self.assertEqual(replay.findings(text)[0][1], "The gate verifies one index and promotes another.")
 
+    def test_a_bare_severity_heading_is_a_finding(self):
+        # Codex, PR 37 round 3: `### Medium` with its title on the next line.
+        self.assertEqual([f[0] for f in replay.findings("### Medium\nDetails\n## high\nMore\n")], ["medium", "high"])
+        self.assertEqual(replay.findings("### Medium-term plans\n"), [])
+
     def test_a_sentence_that_starts_with_a_severity_word_is_not_a_finding(self):
         text = ("High availability is out of scope here.\nLow risk overall; nothing to raise.\n**Highlights** follow.\n"
                 "Medium-term maintenance remains out of scope.\nHigh-level: the diff is small.\n")
