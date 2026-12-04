@@ -27,6 +27,25 @@ class SameRequestAsProduction(unittest.TestCase):
                 self.assertEqual(url, recorded["url"])
                 self.assertEqual(json.dumps(payload), recorded["body"])
 
+    def test_a_reasoning_effort_is_one_added_field_on_the_xai_request_only(self):
+        case = os.path.join(CASES, "xai_ok_truncated_facts")
+        prompts = os.path.join(case, "inputs", "prompts")
+        _, plain = replay.build(case, "xai", "m", prompts, "security", 32000)
+        _, low = replay.build(case, "xai", "m", prompts, "security", 32000, "low")
+        self.assertNotIn("reasoning_effort", plain)
+        self.assertEqual(low, {**plain, "reasoning_effort": "low"})
+        # A different request, so a replay at another effort never reuses an earlier record.
+        self.assertNotEqual(replay.request_key("u", plain), replay.request_key("u", low))
+        case = os.path.join(CASES, "openai_ok_facts")
+        prompts = os.path.join(case, "inputs", "prompts")
+        self.assertEqual(replay.build(case, "openai", "m", prompts, "security", 32000, "low"),
+                         replay.build(case, "openai", "m", prompts, "security", 32000))
+
+    def test_an_unknown_reasoning_effort_is_refused(self):
+        case = os.path.join(CASES, "xai_ok_truncated_facts")
+        with self.assertRaises(ValueError):
+            replay.build(case, "xai", "m", os.path.join(case, "inputs", "prompts"), "security", 32000, "none")
+
 
 class FactsCut(unittest.TestCase):
     def test_an_oversize_facts_file_is_cut_as_the_context_job_cuts_it(self):
@@ -158,7 +177,7 @@ class Resume(unittest.TestCase):
             with redirect_stdout(out):
                 replay.main(["run", "--work", work, "--prompts-dir", os.path.join(case, "inputs", "prompts"),
                              "--pack", "security", "--seats", "openai=m", "--runs", "2",
-                             "--max-output-tokens", "32000", "--max-calls", "3", "--yes"])
+                             "--max-output-tokens", "32000", "--xai-reasoning-effort", "vendor-default", "--max-calls", "3", "--yes"])
         finally:
             replay.seat.call_vendor = saved_call
             if saved_key is None:
@@ -212,7 +231,7 @@ class SpendGuard(unittest.TestCase):
     def _run(self, *extra):
         argv = ["run", "--work", self.work, "--prompts-dir", os.path.join(self.CASE, "inputs", "prompts"),
                 "--pack", "security",
-                "--seats", "openai=m,xai=m", "--runs", "3", "--max-output-tokens", "32000", *extra]
+                "--seats", "openai=m,xai=m", "--runs", "3", "--max-output-tokens", "32000", "--xai-reasoning-effort", "vendor-default", *extra]
         with redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as stop:
             replay.main(argv)
         return str(stop.exception)
@@ -235,7 +254,7 @@ class SpendGuard(unittest.TestCase):
 
     def test_unknown_seat_refuses(self):
         argv = ["run", "--work", self.work, "--prompts-dir", ".", "--pack", "security", "--seats", "gemini=m",
-                "--runs", "1", "--max-output-tokens", "32000", "--max-calls", "9"]
+                "--runs", "1", "--max-output-tokens", "32000", "--xai-reasoning-effort", "vendor-default", "--max-calls", "9"]
         with self.assertRaises(SystemExit) as stop:
             replay.main(argv)
         self.assertIn("unknown seat", str(stop.exception))
@@ -293,7 +312,7 @@ class SeatsInParallel(unittest.TestCase):
             with redirect_stdout(io.StringIO()):
                 replay.main(["run", "--work", work, "--prompts-dir", os.path.join(self.CASE, "inputs", "prompts"),
                              "--pack", "security", "--seats", "openai=m,xai=m", "--runs", "1",
-                             "--max-output-tokens", "32000", "--max-calls", "6", "--yes"])
+                             "--max-output-tokens", "32000", "--xai-reasoning-effort", "vendor-default", "--max-calls", "6", "--yes"])
         finally:
             replay.seat.call_vendor = saved_call
             for k, v in saved.items():
@@ -357,7 +376,7 @@ class SeatsInParallel(unittest.TestCase):
                     mock.patch.object(replay.threading, "Event", SpyEvent):
                 replay.main(["run", "--work", work, "--prompts-dir", os.path.join(self.CASE, "inputs", "prompts"),
                              "--pack", "security", "--seats", "openai=m,xai=m", "--runs", "1",
-                             "--max-output-tokens", "32000", "--max-calls", "24", "--yes"])
+                             "--max-output-tokens", "32000", "--xai-reasoning-effort", "vendor-default", "--max-calls", "24", "--yes"])
         finally:
             replay.seat.call_vendor = saved_call
             for k, v in saved.items():

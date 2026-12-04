@@ -41,6 +41,10 @@ on:
         description: As the consumer's max-output-tokens.
         type: string
         required: true
+      xai-reasoning-effort:
+        description: The xAI seat's reasoning effort (vendor-default, low, medium, high or xhigh). vendor-default sends none, as the live review does.
+        type: string
+        required: true
       context-lines:
         description: As the consumer's diff-context-lines.
         type: string
@@ -90,6 +94,7 @@ jobs:
       RUNS: ${{ inputs.runs }}
       MAX_CALLS: ${{ inputs.max-calls }}
       MAX_OUT: ${{ inputs.max-output-tokens }}
+      XAI_EFFORT: ${{ inputs.xai-reasoning-effort }}
       CONTEXT_LINES: ${{ inputs.context-lines }}
       CAP_KB: ${{ inputs.cap-kb }}
       FACTS_PATH: ${{ inputs.facts-path }}
@@ -191,7 +196,8 @@ jobs:
         run: |
           python3 -I harness/replay/replay.py run --work work --prompts-dir prompts \
             --pack "$PACK" --seats "$SEATS" --runs "$RUNS" \
-            --max-output-tokens "$MAX_OUT" --max-calls "$MAX_CALLS" --yes
+            --max-output-tokens "$MAX_OUT" --xai-reasoning-effort "$XAI_EFFORT" \
+            --max-calls "$MAX_CALLS" --yes
 
       - name: Score for a human to confirm
         if: always()
