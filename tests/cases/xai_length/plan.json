@@ -13,7 +13,16 @@
           },
           "finish_reason": "length"
         }
-      ]
+      ],
+      "usage": {
+        "prompt_tokens": 18160,
+        "completion_tokens": 1153,
+        "total_tokens": 29314,
+        "completion_tokens_details": {
+          "reasoning_tokens": 10001
+        },
+        "cost_in_usd_ticks": 1032440000
+      }
     }
   }
 ]

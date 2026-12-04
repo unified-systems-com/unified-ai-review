@@ -24,7 +24,15 @@
             }
           ]
         }
-      ]
+      ],
+      "usage": {
+        "input_tokens": 18648,
+        "output_tokens": 982,
+        "output_tokens_details": {
+          "reasoning_tokens": 235
+        },
+        "total_tokens": 19630
+      }
     }
   }
 ]

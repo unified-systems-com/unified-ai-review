@@ -7,5 +7,13 @@
   "prompt_pack": "security",
   "status": "ok",
   "finish": "completed",
+  "usage": {
+    "input_tokens": 18648,
+    "output_tokens": 982,
+    "output_tokens_details": {
+      "reasoning_tokens": 235
+    },
+    "total_tokens": 19630
+  },
   "review_markdown": "## medium \u2014 thing\nVerdict: ok\nmore"
 }
