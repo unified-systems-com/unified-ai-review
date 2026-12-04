@@ -8,7 +8,8 @@ the exact call count before spending and refuses to start without --max-calls an
         --context-lines 3 --cap-kb 1024 --work /tmp/replay
     # 2. call the seats; keys come from OPENAI_API_KEY / XAI_API_KEY in your environment
     python3 replay/replay.py run --work /tmp/replay --prompts-dir <prompts checkout> \\
-        --pack security --seats openai=gpt-6.2-sol,xai=grok-4.7 --runs 3 --max-calls 200 --yes
+        --pack security --seats openai=gpt-6.2-sol,xai=grok-4.7 --runs 3 --xai-reasoning-effort vendor-default \\
+        --max-calls 200 --yes
     # 2b. resume: copy finished records from an earlier run's work dir, so only the
     #     missing runs are called (a record is reused only for an identical request)
     python3 replay/replay.py seed --from /tmp/replay-earlier --work /tmp/replay
@@ -234,7 +235,7 @@ def write_facts(ctx_dir, facts_file, max_kb):
                    "status": "truncated" if len(raw) > cap else "ok", "bytes": len(raw), "max_kb": max_kb}, f)
 
 
-def build(d, seat_name, model, prompts_dir, pack, max_out):
+def build(d, seat_name, model, prompts_dir, pack, max_out, xai_reasoning_effort=None):
     """The exact (url, payload) the seats job would send for this case."""
     ctx = os.path.join(d, "inputs", "ctx")
     with open(os.path.join(d, "inputs", "diff", "diff.patch"), encoding="utf-8", errors="replace") as f:
@@ -246,7 +247,7 @@ def build(d, seat_name, model, prompts_dir, pack, max_out):
     with open(os.path.join(prompts_dir, "packs", pack, "prompt.md"), encoding="utf-8") as f:
         system_prompt = f.read()
     user_input = seat.assemble_input(trusted, untrusted, diff, seat.read_facts(ctx))
-    return seat.build_request(seat_name, model, system_prompt, user_input, max_out)
+    return seat.build_request(seat_name, model, system_prompt, user_input, max_out, xai_reasoning_effort)
 
 
 def request_key(url, payload):
@@ -265,11 +266,13 @@ def run(args):
         if name not in seat.ENDPOINTS:
             raise SystemExit(f"unknown seat {name!r}; the seat program knows {sorted(seat.ENDPOINTS)}")
     cases = sorted(e for e in os.listdir(args.work) if e.startswith("pr-"))
+    # "vendor-default" sends no reasoning_effort field at all, which is what the live review does.
+    effort = None if args.xai_reasoning_effort == "vendor-default" else args.xai_reasoning_effort
     plan = []
     for c in cases:
         d = os.path.join(args.work, c)
         for name, model in seats.items():
-            url, payload = build(d, name, model, args.prompts_dir, args.pack, args.max_output_tokens)
+            url, payload = build(d, name, model, args.prompts_dir, args.pack, args.max_output_tokens, effort)
             plan.extend((c, d, name, model, url, payload, i) for i in range(1, args.runs + 1))
     todo = sum(1 for (_, d, name, _, url, payload, i) in plan if not os.path.exists(run_path(d, name, url, payload, i)))
     # call_vendor makes up to 3 attempts per call, so the ceiling is checked against the
@@ -479,6 +482,8 @@ def main(argv=None):
     r.add_argument("--seats", required=True, help="seat=model pairs, comma-separated")
     r.add_argument("--runs", type=_int_in(1), required=True, help="calls per case per seat; output varies run to run")
     r.add_argument("--max-output-tokens", type=_int_in(1000, 128000), required=True)
+    r.add_argument("--xai-reasoning-effort", required=True, choices=("vendor-default", *seat.XAI_REASONING_EFFORTS),
+                   help="the xAI seat's reasoning effort; vendor-default sends none, as the live review does")
     r.add_argument("--max-calls", type=_int_in(1), required=True,
                    help="refuse to start if the worst case (unrecorded runs x 3 attempts) exceeds this many requests")
     r.add_argument("--yes", action="store_true", help="spend: without it, only the plan is printed")

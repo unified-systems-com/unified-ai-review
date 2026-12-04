@@ -60,14 +60,27 @@ def assemble_input(trusted, untrusted, diff, facts_block=""):
     )
 
 
-def build_request(seat, model, system_prompt, user_input, max_out):
-    """(url, payload) for the seat's vendor."""
+XAI_REASONING_EFFORTS = ("low", "medium", "high", "xhigh")
+
+
+def build_request(seat, model, system_prompt, user_input, max_out, xai_reasoning_effort=None):
+    """(url, payload) for the seat's vendor.
+
+    xai_reasoning_effort, when given, is sent as the xAI chat-completions `reasoning_effort`
+    field. None sends no such field, so the vendor's default applies and the request is byte
+    for byte what it was before the setting existed. Only the replay tool passes it today: a
+    lower effort is an experiment to be scored, not a setting of the live review."""
     if seat == "openai":
         return ENDPOINTS[seat], {"model": model, "instructions": system_prompt, "input": user_input,
                                  "max_output_tokens": max_out}
-    return ENDPOINTS[seat], {"model": model, "max_tokens": max_out,
-                             "messages": [{"role": "system", "content": system_prompt},
-                                          {"role": "user", "content": user_input}]}
+    payload = {"model": model, "max_tokens": max_out,
+               "messages": [{"role": "system", "content": system_prompt},
+                            {"role": "user", "content": user_input}]}
+    if xai_reasoning_effort is not None:
+        if xai_reasoning_effort not in XAI_REASONING_EFFORTS:
+            raise ValueError(f"xai reasoning effort must be one of {XAI_REASONING_EFFORTS}, not {xai_reasoning_effort!r}")
+        payload["reasoning_effort"] = xai_reasoning_effort
+    return ENDPOINTS[seat], payload
 
 
 def call_vendor(url, payload, key):
