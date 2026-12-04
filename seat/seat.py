@@ -199,6 +199,11 @@ def main():
             "prompt_pack": pack,
             "status": "incomplete" if cut_reason else "ok",
             "finish": finish,
+            # The vendor's own token counts for this call, as it returned them (None when it
+            # returned none), so spend can be attributed per seat, per pull request and per
+            # prompt pack from retained records. Hidden reasoning tokens are billed and appear
+            # only here. The replay records carry the same field.
+            "usage": resp.get("usage"),
             "review_markdown": text,
         },
         open("out/verdict.json", "w", encoding="utf-8"),

@@ -7,5 +7,6 @@
   "prompt_pack": "security",
   "status": "ok",
   "finish": "stop",
+  "usage": null,
   "review_markdown": "## low \u2014 nit\nVerdict: fine"
 }

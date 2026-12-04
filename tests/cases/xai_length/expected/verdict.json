@@ -7,5 +7,14 @@
   "prompt_pack": "security",
   "status": "incomplete",
   "finish": "length",
+  "usage": {
+    "prompt_tokens": 18160,
+    "completion_tokens": 1153,
+    "total_tokens": 29314,
+    "completion_tokens_details": {
+      "reasoning_tokens": 10001
+    },
+    "cost_in_usd_ticks": 1032440000
+  },
   "review_markdown": "> [!WARNING]\n> **REVIEW CUT OFF** \u2014 this seat hit its output budget (32000 tokens, stopped on `length`). Findings after this point and the verdict were not produced; this is a partial review, not a clean one.\n\ncut here"
 }
