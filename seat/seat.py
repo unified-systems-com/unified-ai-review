@@ -18,7 +18,28 @@ import urllib.request
 ENDPOINTS = {
     "openai": "https://api.openai.com/v1/responses",
     "xai": "https://api.x.ai/v1/chat/completions",
+    # Fireworks' US-only serverless endpoint, never its default one: a review sends the diff of
+    # a private repository, and the maintainer ruled that open-weight and Chinese-lab models are
+    # acceptable only where inference runs in the US (make-it-fast Q171a, 2026-12-05). Fireworks
+    # states that this host "serves inference exclusively from the US"
+    # (https://docs.fireworks.ai/serverless/us-only-serverless). Replay only: the live review
+    # has no such seat.
+    "fireworks": "https://us.api.fireworks.ai/inference/v1/chat/completions",
 }
+
+# The model ids Fireworks serves on its US-only endpoint, from the table on the page above as
+# read on 2026-12-05. The seat refuses any other id: what the US host does with a model it does
+# not list there is not documented, and "US only" must not rest on an undocumented behaviour.
+# Add an id here when Fireworks lists it.
+FIREWORKS_US_MODELS = (
+    "accounts/fireworks/routers/kimi-k3p1-pro-us",
+    "accounts/fireworks/routers/kimi-k3-us",
+    "accounts/fireworks/routers/deepseek-v4p1-flash-us",
+    "accounts/fireworks/routers/deepseek-v4p1-flash-1017-us",
+    "accounts/fireworks/routers/glm-5p3-us",
+    "accounts/fireworks/routers/glm-5p3-flash-us",
+    "accounts/fireworks/models/muse-spark-open",
+)
 
 
 def read_facts(ctx_dir="ctx"):
@@ -69,14 +90,20 @@ def build_request(seat, model, system_prompt, user_input, max_out, xai_reasoning
     xai_reasoning_effort, when given, is sent as the xAI chat-completions `reasoning_effort`
     field. None sends no such field, so the vendor's default applies and the request is byte
     for byte what it was before the setting existed. Only the replay tool passes it today: a
-    lower effort is an experiment to be scored, not a setting of the live review."""
+    lower effort is an experiment to be scored, not a setting of the live review. It is the xAI
+    seat's setting and changes no other seat's request.
+
+    The fireworks seat speaks the same chat-completions shape and takes only a model id that
+    Fireworks lists for its US-only endpoint (FIREWORKS_US_MODELS)."""
     if seat == "openai":
         return ENDPOINTS[seat], {"model": model, "instructions": system_prompt, "input": user_input,
                                  "max_output_tokens": max_out}
+    if seat == "fireworks" and model not in FIREWORKS_US_MODELS:
+        raise ValueError(f"the fireworks seat takes a US-only model id, one of {FIREWORKS_US_MODELS}, not {model!r}")
     payload = {"model": model, "max_tokens": max_out,
                "messages": [{"role": "system", "content": system_prompt},
                             {"role": "user", "content": user_input}]}
-    if xai_reasoning_effort is not None:
+    if seat == "xai" and xai_reasoning_effort is not None:
         if xai_reasoning_effort not in XAI_REASONING_EFFORTS:
             raise ValueError(f"xai reasoning effort must be one of {XAI_REASONING_EFFORTS}, not {xai_reasoning_effort!r}")
         payload["reasoning_effort"] = xai_reasoning_effort
@@ -142,8 +169,9 @@ def completion(seat, resp):
         else:
             cut_reason = f"status={finish!r}"
         return finish, cut_reason
-    # xAI's docs do not list chat-completions finish_reason values, so treat any
-    # reason other than a normal stop as a cut-off and name it in the warning.
+    # xAI's docs do not list chat-completions finish_reason values, and Fireworks' list none
+    # for a non-streamed choice, so treat any reason other than a normal stop as a cut-off and
+    # name it in the warning.
     fr = resp.get("choices", [{}])[0].get("finish_reason")
     return fr, (fr if fr not in (None, "", "stop") else None)
 

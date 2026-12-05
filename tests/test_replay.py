@@ -41,6 +41,25 @@ class SameRequestAsProduction(unittest.TestCase):
         self.assertEqual(replay.build(case, "openai", "m", prompts, "security", 32000, "low"),
                          replay.build(case, "openai", "m", prompts, "security", 32000))
 
+    def test_the_fireworks_seat_calls_the_us_only_host_with_a_listed_model_and_nothing_else(self):
+        case = os.path.join(CASES, "xai_ok_truncated_facts")
+        prompts = os.path.join(case, "inputs", "prompts")
+        model = "accounts/fireworks/routers/deepseek-v4p1-flash-1017-us"
+        url, payload = replay.build(case, "fireworks", model, prompts, "security", 32000)
+        self.assertEqual(url, "https://us.api.fireworks.ai/inference/v1/chat/completions")
+        # The same chat-completions body the xAI seat sends, with the model swapped.
+        _, xai = replay.build(case, "xai", model, prompts, "security", 32000)
+        self.assertEqual(payload, xai)
+        # The xAI effort setting is the xAI seat's: it adds nothing to this request.
+        self.assertEqual(replay.build(case, "fireworks", model, prompts, "security", 32000, "low"), (url, payload))
+        # Every listed id is on the US-only surface by its name, so a default-host id cannot slip in.
+        for listed in replay.seat.FIREWORKS_US_MODELS:
+            self.assertTrue(listed.endswith("-us") or listed == "accounts/fireworks/models/muse-spark-open", listed)
+        for refused in ("accounts/fireworks/models/deepseek-v4p1-flash", "deepseek-v4p1-flash-1017", ""):
+            with self.assertRaises(ValueError):
+                replay.build(case, "fireworks", refused, prompts, "security", 32000)
+        self.assertEqual(replay.KEY_ENV["fireworks"], "FIREWORKS_API_KEY")
+
     def test_an_unknown_reasoning_effort_is_refused(self):
         case = os.path.join(CASES, "xai_ok_truncated_facts")
         with self.assertRaises(ValueError):
