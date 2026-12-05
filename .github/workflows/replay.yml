@@ -26,7 +26,7 @@ on:
         type: string
         required: true
       seats:
-        description: seat=model pairs, comma-separated (for example openai=gpt-6.2-sol,xai=grok-4.7).
+        description: seat=model pairs, comma-separated (for example openai=gpt-6.2-sol,xai=grok-4.7). The fireworks seat takes a US-only model id, for example fireworks=accounts/fireworks/routers/deepseek-v4p1-flash-1017-us.
         type: string
         required: true
       runs:
@@ -193,6 +193,9 @@ jobs:
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
+          # Read only by a run that names the fireworks seat. That seat calls Fireworks' US-only
+          # endpoint and takes only the model ids listed for it (seat.py, FIREWORKS_US_MODELS).
+          FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
         run: |
           python3 -I harness/replay/replay.py run --work work --prompts-dir prompts \
             --pack "$PACK" --seats "$SEATS" --runs "$RUNS" \

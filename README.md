@@ -45,7 +45,8 @@ false positives that must not come back, known real findings that must still be 
 PRs. It is how a prompt, context or model change is judged against data rather than by reading
 output. `fetch` builds each case's diff and trusted facts (no vendor calls); `run` states the call
 count first and spends only with `--yes` under a `--max-calls` ceiling, reading keys from
-`OPENAI_API_KEY` / `XAI_API_KEY`; `score` prints a summary for a human to confirm. Every option is
+`OPENAI_API_KEY` / `XAI_API_KEY` (and `FIREWORKS_API_KEY` for the replay-only `fireworks` seat, which calls
+Fireworks' US-only endpoint and takes only the model ids listed for it); `score` prints a summary for a human to confirm. Every option is
 explicit; there are no defaults to inherit by accident. Run records stay in the work directory and
 are never committed.
 

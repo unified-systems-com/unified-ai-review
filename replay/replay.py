@@ -6,7 +6,7 @@ the exact call count before spending and refuses to start without --max-calls an
     # 1. fetch each case's diff and trusted facts (no vendor calls)
     python3 replay/replay.py fetch --cases replay/cases.json --repo-dir ~/code/tap \\
         --context-lines 3 --cap-kb 1024 --work /tmp/replay
-    # 2. call the seats; keys come from OPENAI_API_KEY / XAI_API_KEY in your environment
+    # 2. call the seats; keys come from OPENAI_API_KEY / XAI_API_KEY / FIREWORKS_API_KEY in your environment
     python3 replay/replay.py run --work /tmp/replay --prompts-dir <prompts checkout> \\
         --pack security --seats openai=gpt-6.2-sol,xai=grok-4.7 --runs 3 --xai-reasoning-effort vendor-default \\
         --max-calls 200 --yes
@@ -54,7 +54,7 @@ import threading
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "seat"))
 import seat  # noqa: E402  (the production seat program)
 
-KEY_ENV = {"openai": "OPENAI_API_KEY", "xai": "XAI_API_KEY"}
+KEY_ENV = {"openai": "OPENAI_API_KEY", "xai": "XAI_API_KEY", "fireworks": "FIREWORKS_API_KEY"}
 SETS = ("must-not-flag", "must-still-flag", "benign")
 
 # Policy-surface findings the epic aims to cut by half (tap#908 done-test item 3). Matched
