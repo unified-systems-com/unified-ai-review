@@ -210,6 +210,18 @@ jobs:
             cat score.md >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      - name: Score by labelled finding (catches and recurrences of each case's own finding)
+        # No keys in this step. The run-level score above counts any finding above low on a
+        # must-not-flag case; this one counts only the finding the case names, and lists the rest
+        # as unlabelled for a human to read.
+        if: always()
+        run: |
+          if [ -d work ]; then
+            python3 -I harness/replay/labelled.py score --cases harness/replay/cases.json \
+              --labels harness/replay/labels.json --work "replay-$GITHUB_RUN_ID=work" --show-matches > score-labelled.md
+            cat score-labelled.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Keep the inputs, every recorded review and the score
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -218,4 +230,5 @@ jobs:
           path: |
             work/
             score.md
+            score-labelled.md
           if-no-files-found: warn

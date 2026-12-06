@@ -56,6 +56,24 @@ and prompts SHAs, pack, seats, runs, call ceiling, output tokens, diff context, 
 facts file (or `none`). The token is read-only. The score goes to the run summary, and the work
 directory with every recorded review is kept as the run's artifact.
 
+**Two scores, and which to trust.** `replay.py score` is per run: it counts any finding above low and
+any keyword hint. A must-not-flag case names ONE old false alarm, so that count is not a false-positive
+rate; most findings above low on those pull requests are other points, some of them real.
+`replay/labelled.py score` reads `replay/labels.json`, which states each case's own finding with the
+sentence a human confirms it against and a conservative matcher. It reports, per replay: catches of the
+must-flag labels with a 95% interval, recurrences above low of the labelled false alarms, and every
+other finding as unlabelled, never as a false positive. `labelled.py sample` draws a reproducible sheet
+of unlabelled findings for a human to mark; a share measured on n marked findings is good to about
+plus or minus 1.96 x sqrt(0.25 / n). Labels whose wording or matcher is an inference say `needs-review`.
+
+**To replay what production runs**, give the workflow the consumer's own values: the prompts SHA the
+consumer pins, its `diff-context-lines`, `diff-size-cap-kb` and `max-output-tokens`, `vendor-default`
+for the xAI effort unless the consumer sets one, and its `repo-facts-path` and `repo-facts-max-kb`.
+`facts-path: none` tests a configuration no consumer with a facts file runs. The facts file is read at
+`tap-ref`, one fixed commit for every case, where production reads it at each pull request's base; so a
+replay asks how today's facts and prompt would have judged these pull requests, which is the question a
+prompt or model change needs answered.
+
 ## Consuming it
 
 Two thin shims in your repo. Pin everything by full commit SHA — the machinery, and your prompts.
