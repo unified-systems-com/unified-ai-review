@@ -56,6 +56,14 @@ and prompts SHAs, pack, seats, runs, call ceiling, output tokens, diff context, 
 facts file (or `none`). The token is read-only. The score goes to the run summary, and the work
 directory with every recorded review is kept as the run's artifact.
 
+Replays that test different things can run at the same time: the workflow's concurrency group is
+the tap and prompts SHAs, the pack, the seats, the xAI effort and the facts path, so only a second
+dispatch of the same test waits (and replaces an earlier one still waiting). Every run still needs
+its own approval in the `replay` environment, and each is bounded by its own `max-calls`. The spend
+exposure at any moment is therefore the sum of `max-calls` over the runs that have been approved,
+no longer one run's. Vendor rate limits with several runs at once have not been tested: a seat
+retries a 429 twice, 20 and then 40 seconds apart, and a call that still fails is recorded as failed.
+
 **Two scores, and which to trust.** `replay.py score` is per run: it counts any finding above low and
 any keyword hint. A must-not-flag case names ONE old false alarm, so that count is not a false-positive
 rate; most findings above low on those pull requests are other points, some of them real.

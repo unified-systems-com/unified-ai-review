@@ -68,8 +68,19 @@ on:
 
 permissions: {}
 
+# Runs that test different things may execute at the same time; a second dispatch of the SAME
+# test waits for the first and replaces any earlier one still waiting. The group is the inputs
+# that say what a run tests, none of which is a secret (they are printed in the plan). Until
+# 2026-12-06 the group was the one word `replay`, "so one run at a time" (#33): that serialized
+# runs and silently cancelled a waiting run whenever another was dispatched, which made comparing
+# several prompt revisions a day's queueing. It was never a spend bound: the dispatcher chooses
+# max-calls. What bounds spend is unchanged, and is per run: max-calls, and the `replay`
+# environment's approval, which every run still waits for. So the exposure at any moment is now
+# the SUM of max-calls over the runs a maintainer has approved, not one run's. Vendor rate limits
+# with several runs at once are untested; seat.py retries a 429 twice (20 s, then 40 s) and a run
+# whose calls keep failing records them as failed, it does not hide them.
 concurrency:
-  group: replay
+  group: replay-${{ inputs.tap-ref }}-${{ inputs.prompts-ref }}-${{ inputs.pack }}-${{ inputs.seats }}-${{ inputs.xai-reasoning-effort }}-${{ inputs.facts-path }}
   cancel-in-progress: false
 
 jobs:
