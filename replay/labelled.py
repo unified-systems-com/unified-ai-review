@@ -16,8 +16,11 @@ No vendor calls and no network: it reads the run records `replay.py run` wrote.
 
 A label's matcher is conservative on purpose. It is tried against one finding at a time: its
 title, or its own section (its heading to the next finding), as the label's `in` says, and
-never against the preamble, the rejected list or the verdict line. `all` patterns must each
-match and at least one `any` pattern must (an empty `any` asks for nothing more). A matcher is an aid: every label carries the
+never against the preamble, the rejected list or the verdict line. It is made of plain
+phrases, compared without regard to case; no pattern language, so a label can never make the
+scorer run a costly expression. `all` is a list of groups: each group is a list of phrases, and
+one phrase of every group must be present. `any` is a list of phrases of which one must be
+present (an empty `any` asks for nothing more). A matcher is an aid: every label carries the
 sentence a human reads to confirm it, and a label somebody inferred, not confirmed, says
 `needs-review`. A mechanical catch is "a finding that matches", so it can still be wrong in
 both directions; the sheet from `sample` and a reading of the caught rows are the check.
@@ -75,25 +78,25 @@ def load_labels(path, cases):
             raise SystemExit(f"label {ident}: match states exactly `in`, `all` and `any`")
         if match["in"] not in WHERE:
             raise SystemExit(f"label {ident}: match.in must be one of {WHERE}, got {match['in']!r}")
+        if not isinstance(match["all"], list) or not all(isinstance(g, list) and g for g in match["all"]):
+            raise SystemExit(f"label {ident}: match.all is a list of groups, each a non-empty list of phrases")
+        if not isinstance(match["any"], list):
+            raise SystemExit(f"label {ident}: match.any is a list of phrases")
         if not match["all"] and not match["any"]:
-            raise SystemExit(f"label {ident}: a matcher with no pattern would match every finding")
-        for pattern in (*match["all"], *match["any"]):
-            if not isinstance(pattern, str) or not pattern:
-                raise SystemExit(f"label {ident}: every pattern is a non-empty string")
-            try:
-                re.compile(pattern, re.I | re.S)
-            except re.error as exc:
-                raise SystemExit(f"label {ident}: pattern {pattern!r} does not compile: {exc}") from None
+            raise SystemExit(f"label {ident}: a matcher with no phrase would match every finding")
+        for phrase in (*(p for g in match["all"] for p in g), *match["any"]):
+            if not isinstance(phrase, str) or not phrase.strip() or phrase != phrase.lower():
+                raise SystemExit(f"label {ident}: every phrase is a non-empty lower-case string, got {phrase!r}")
     return doc
 
 
 def matches(label, title, section):
     """Whether one finding satisfies the label's matcher: in its title alone, or in its own section."""
     rule = label["match"]
-    text = title if rule["in"] == "title" else section
-    if not all(re.search(p, text, re.I | re.S) for p in rule["all"]):
+    text = " ".join((title if rule["in"] == "title" else section).lower().split())
+    if not all(any(phrase in text for phrase in group) for group in rule["all"]):
         return False
-    return not rule["any"] or any(re.search(p, text, re.I | re.S) for p in rule["any"])
+    return not rule["any"] or any(phrase in text for phrase in rule["any"])
 
 
 def wilson(k, n):

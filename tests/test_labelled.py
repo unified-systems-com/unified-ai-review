@@ -21,7 +21,7 @@ CASES = {"repository": "o/r", "cases": [
 ]}
 LABELS = {"description": "d", "labels": [
     {"id": "1-tarball", "pr": 1, "kind": "must-flag", "status": "confirmed", "what": "w", "evidence": "e",
-     "match": {"in": "section", "all": ["tarball"], "any": ["verif", "signature"]}},
+     "match": {"in": "section", "all": [["tarball", "compiled bytes"]], "any": ["verif", "signature"]}},
     {"id": "2-except", "pr": 2, "kind": "false-alarm", "status": "needs-review", "what": "w", "evidence": "e",
      "match": {"in": "title", "all": [], "any": ["syntax"]}},
 ]}
@@ -124,6 +124,18 @@ class ALabelIsOneFinding(Files):
         self.assertIn("Labels marked needs-review: 2-except.", out)
 
 
+class PhrasesNotPatterns(unittest.TestCase):
+    def test_a_phrase_is_plain_text_so_pattern_characters_mean_nothing(self):
+        label = {"match": {"in": "title", "all": [], "any": [".live(", "(a+)+$"]}}
+        self.assertTrue(labelled.matches(label, "`.LIVE()` does not exist", ""))
+        self.assertFalse(labelled.matches(label, "xlive(", ""))
+        self.assertFalse(labelled.matches(label, "aaaaaaaaaaaaaaaaaaaaaaaaaaaa!", ""))
+        self.assertTrue(labelled.matches(label, "literally (a+)+$ in a title", ""))
+        # Runs of white space, a line break included, read as one space.
+        spaced = {"match": {"in": "section", "all": [["not in this diff"]], "any": []}}
+        self.assertTrue(labelled.matches(spaced, "", "the gate is not in\n  this diff"))
+
+
 class TheInterval(unittest.TestCase):
     def test_wilson_matches_worked_values_and_stays_inside_zero_and_one(self):
         low, high = labelled.wilson(22, 24)
@@ -150,10 +162,12 @@ class LabelsAreChecked(Files):
         self.refuses(lambda d: d["labels"][0].update(kind="noise"), "kind must be one of")
         self.refuses(lambda d: d["labels"][0].update(status="sure"), "status must be one of")
         self.refuses(lambda d: d["labels"][0].update(what=" "), "what must say")
-        self.refuses(lambda d: d["labels"][0].update(match={"all": ["x"], "any": []}), "exactly `in`, `all` and `any`")
+        self.refuses(lambda d: d["labels"][0].update(match={"all": [["x"]], "any": []}), "exactly `in`, `all` and `any`")
         self.refuses(lambda d: d["labels"][0]["match"].update({"in": "anywhere"}), "match.in must be one of")
         self.refuses(lambda d: d["labels"][0]["match"].update(all=[], any=[]), "would match every finding")
-        self.refuses(lambda d: d["labels"][0]["match"].update(any=["("]), "does not compile")
+        self.refuses(lambda d: d["labels"][0]["match"].update(all=["tarball"]), "a list of groups")
+        self.refuses(lambda d: d["labels"][0]["match"].update(any=["Verif"]), "lower-case string")
+        self.refuses(lambda d: d["labels"][0]["match"].update(any=[""]), "lower-case string")
         self.refuses(lambda d: d["labels"][1].update(id="1-tarball"), "id must be unique")
 
     def test_the_shipped_labels_cover_the_shipped_cases(self):

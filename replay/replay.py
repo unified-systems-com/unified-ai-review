@@ -163,11 +163,18 @@ def place_seeded(case, d):
     must be a regular file inside replay/seeded/<name>/, and the two JSON files must hold the
     keys the seat's input is assembled from.
     """
-    src = os.path.join(SEEDED_DIR, case["seeded"])
+    # The directory is taken from this repository's own listing, so the case's text only selects
+    # among directories that exist; it never becomes part of a path.
+    shipped = [entry for entry in sorted(os.listdir(SEEDED_DIR)) if entry == case["seeded"]]
+    if len(shipped) != 1:
+        raise SystemExit(f"case {case['pr']}: no seeded case named {case['seeded']!r} under replay/seeded/")
+    src = os.path.join(SEEDED_DIR, shipped[0])
+    if os.path.islink(src) or not os.path.isdir(src):
+        raise SystemExit(f"case {case['pr']}: seeded case {shipped[0]} is not a directory")
     for name in SEEDED_FILES:
         path = os.path.join(src, name)
         if os.path.islink(path) or not os.path.isfile(path):
-            raise SystemExit(f"case {case['pr']}: seeded file {path} is not a regular file")
+            raise SystemExit(f"case {case['pr']}: seeded file {name} of {shipped[0]} is not a regular file")
     with open(os.path.join(src, "trusted.json"), encoding="utf-8") as f:
         trusted = json.load(f)
     with open(os.path.join(src, "untrusted.json"), encoding="utf-8") as f:
