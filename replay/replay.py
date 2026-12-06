@@ -77,11 +77,16 @@ FINDING = re.compile(
     re.I | re.M)
 # A finding's section also ends at the review's closing material, so a hint in the
 # verdict line or the rejected list is not credited to the last finding.
-SECTION_END = re.compile(r"^\s*(?:[-*]\s*)?(?:\*\*)?\s*(?:verdict|considered and rejected|could not review|not reviewed)\b", re.I | re.M)
+SECTION_END = re.compile(r"^\s*(?:#{2,4}\s*)?(?:[-*]\s*)?(?:\*\*)?\s*(?:verdict|considered and rejected|could not review|not reviewed|open checks)\b", re.I | re.M)
 CUT_OFF = "REVIEW CUT OFF"
 # A login GitHub itself could report, so a declaration cannot name an identity no review could have seen.
 LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?$")
 ISO_TIME = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
+# A seeded case is a written pull request, kept as three files under replay/seeded/<name>/: it has
+# no pull request on GitHub to fetch. Its name is a plain directory name, never a path.
+SEEDED_NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+SEEDED_FILES = ("diff.patch", "trusted.json", "untrusted.json")
+SEEDED_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "seeded")
 
 
 def _run(args, **kw):
@@ -103,6 +108,12 @@ def load_cases(path):
                              "the source it was read from; the association is never declared")
         if "body_as_of" in case and not ISO_TIME.match(str(case["body_as_of"])):
             raise SystemExit(f"case {case['pr']}: body_as_of must be a UTC time like 2026-09-18T00:03:43Z")
+        if "seeded" in case:
+            if not SEEDED_NAME.match(str(case["seeded"])):
+                raise SystemExit(f"case {case['pr']}: seeded names a plain directory under replay/seeded/")
+            if "body_as_of" in case or "author_at_review" in case:
+                raise SystemExit(f"case {case['pr']}: a seeded case states its own body and author; "
+                                 "body_as_of and author_at_review are for fetched pull requests")
     return doc
 
 
@@ -145,6 +156,31 @@ def place_facts(ctx, facts_file, max_kb):
             os.remove(path)
 
 
+def place_seeded(case, d):
+    """Copy a seeded case's written diff and context into the work dir, checked for shape.
+
+    The files are this repository's own, reviewed like code; they are still read as data. Each
+    must be a regular file inside replay/seeded/<name>/, and the two JSON files must hold the
+    keys the seat's input is assembled from.
+    """
+    src = os.path.join(SEEDED_DIR, case["seeded"])
+    for name in SEEDED_FILES:
+        path = os.path.join(src, name)
+        if os.path.islink(path) or not os.path.isfile(path):
+            raise SystemExit(f"case {case['pr']}: seeded file {path} is not a regular file")
+    with open(os.path.join(src, "trusted.json"), encoding="utf-8") as f:
+        trusted = json.load(f)
+    with open(os.path.join(src, "untrusted.json"), encoding="utf-8") as f:
+        untrusted = json.load(f)
+    if trusted.get("pr_number") != case["pr"]:
+        raise SystemExit(f"case {case['pr']}: its seeded trusted.json says pr_number {trusted.get('pr_number')!r}")
+    if set(untrusted) != {"title", "body"}:
+        raise SystemExit(f"case {case['pr']}: its seeded untrusted.json states exactly a title and a body")
+    shutil.copyfile(os.path.join(src, "diff.patch"), os.path.join(d, "inputs", "diff", "diff.patch"))
+    shutil.copyfile(os.path.join(src, "trusted.json"), os.path.join(d, "inputs", "ctx", "trusted.json"))
+    shutil.copyfile(os.path.join(src, "untrusted.json"), os.path.join(d, "inputs", "ctx", "untrusted.json"))
+
+
 def fetch(args):
     doc = load_cases(args.cases)
     repo = doc["repository"]
@@ -153,6 +189,11 @@ def fetch(args):
         d = case_dir(args.work, pr)
         os.makedirs(os.path.join(d, "inputs", "diff"), exist_ok=True)
         os.makedirs(os.path.join(d, "inputs", "ctx"), exist_ok=True)
+        if "seeded" in case:
+            place_seeded(case, d)
+            place_facts(os.path.join(d, "inputs", "ctx"), args.facts_file, args.facts_max_kb)
+            print(f"PR {pr}: seeded case {case['seeded']} (written, not fetched)")
+            continue
         info = json.loads(_run(["gh", "api", f"repos/{repo}/pulls/{pr}"]).stdout)
         merge = info.get("merge_commit_sha") if info.get("merged_at") else None
         parents = []

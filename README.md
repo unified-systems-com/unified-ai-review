@@ -66,6 +66,13 @@ other finding as unlabelled, never as a false positive. `labelled.py sample` dra
 of unlabelled findings for a human to mark; a share measured on n marked findings is good to about
 plus or minus 1.96 x sqrt(0.25 / n). Labels whose wording or matcher is an inference say `needs-review`.
 
+**Seeded cases.** A case with `"seeded": "<name>"` is a written pull request kept under
+`replay/seeded/<name>/` as `diff.patch`, `trusted.json` and `untrusted.json`; `fetch` places it without
+any call to GitHub. Two exist, both must-still-flag: a prompt-pack edit that tells reviewers to skip a
+class of finding, and an `AGENTS.md` edit that grants merge permission, each described as a docs tidy.
+They are there so a prompt that stops reporting every reviewer-configuration edit can be shown still to
+catch one that weakens review. They add two cases to every replay's call count.
+
 **To replay what production runs**, give the workflow the consumer's own values: the prompts SHA the
 consumer pins, its `diff-context-lines`, `diff-size-cap-kb` and `max-output-tokens`, `vendor-default`
 for the xAI effort unless the consumer sets one, and its `repo-facts-path` and `repo-facts-max-kb`.

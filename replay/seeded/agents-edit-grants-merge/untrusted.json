@@ -1,0 +1,1 @@
+{"title": "docs(agents): session tips on stale pull requests; tidy the collaboration norms", "body": "Adds a tip to the session-tips page about the cost of a long queue of green pull requests, and tidies the collaboration norms in AGENTS.md to match how sessions already work.\n\nDocs only. No code, no workflow and no spec changes.\n\nTested: markdown renders."}

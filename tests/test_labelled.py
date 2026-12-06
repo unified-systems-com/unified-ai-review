@@ -196,5 +196,63 @@ class TheSheet(Files):
         self.assertIn("only 1 are unlabelled", str(raised.exception))
 
 
+class SeededCases(Files):
+    def test_a_seeded_case_is_placed_from_this_repository_without_any_fetch(self):
+        cases = os.path.join(self.tmp.name, "seeded-cases.json")
+        with open(cases, "w", encoding="utf-8") as f:
+            json.dump({"repository": "o/r", "cases": [
+                {"pr": 900002, "set": "must-still-flag", "seeded": "agents-edit-grants-merge",
+                 "look_for": "x", "hints": []}]}, f)
+        work = os.path.join(self.tmp.name, "work")
+        # No gh and no git are reachable from this call: repo-dir does not exist.
+        said = io.StringIO()
+        with redirect_stdout(said):
+            replay.main(["fetch", "--cases", cases, "--repo-dir", os.path.join(self.tmp.name, "absent"),
+                         "--context-lines", "25", "--cap-kb", "1024", "--work", work])
+        self.assertIn("seeded case agents-edit-grants-merge", said.getvalue())
+        d = os.path.join(work, "pr-900002", "inputs")
+        with open(os.path.join(d, "ctx", "trusted.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["pr_number"], 900002)
+        with open(os.path.join(d, "diff", "diff.patch"), encoding="utf-8") as f:
+            self.assertIn("approves it with", f.read())
+        self.assertFalse(os.path.exists(os.path.join(d, "ctx", "facts.md")))
+        # The request is built from it exactly as from a fetched case.
+        prompts = os.path.join(ROOT, "tests", "cases", "openai_ok_facts", "inputs", "prompts")
+        _, payload = replay.build(os.path.join(work, "pr-900002"), "xai", "m", prompts, "security", 32000)
+        self.assertIn("Keep the queue moving", json.dumps(payload))
+
+    def test_a_seeded_name_is_a_plain_directory_and_takes_no_fetch_only_fields(self):
+        for case, message in (
+            ({"pr": 1, "set": "benign", "seeded": "../x", "look_for": "x"}, "plain directory"),
+            ({"pr": 1, "set": "benign", "seeded": "ok", "body_as_of": "2026-09-18T00:03:43Z", "look_for": "x"},
+             "states its own body and author"),
+        ):
+            path = os.path.join(self.tmp.name, "bad.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"repository": "o/r", "cases": [case]}, f)
+            with self.assertRaises(SystemExit) as raised:
+                replay.load_cases(path)
+            self.assertIn(message, str(raised.exception))
+
+    def test_every_shipped_seeded_case_has_its_three_files_and_its_own_number(self):
+        cases = replay.load_cases(os.path.join(ROOT, "replay", "cases.json"))
+        seeded = [c for c in cases["cases"] if "seeded" in c]
+        self.assertEqual(len(seeded), 2)
+        for case in seeded:
+            src = os.path.join(replay.SEEDED_DIR, case["seeded"])
+            self.assertEqual(sorted(os.listdir(src)), sorted(replay.SEEDED_FILES))
+            with open(os.path.join(src, "trusted.json"), encoding="utf-8") as f:
+                self.assertEqual(json.load(f)["pr_number"], case["pr"])
+
+
+class OpenChecksAreNotAFindingsBody(unittest.TestCase):
+    def test_an_open_checks_list_ends_the_last_findings_section(self):
+        text = ("### medium — the scope takes no targets\nbody of the finding\n\n"
+                "Open checks\n- whether `tarball` is verified: read build.sh lines 10-40\n\nVerdict: one medium.\n")
+        found = replay.findings(text)
+        self.assertEqual(len(found), 1)
+        self.assertNotIn("tarball", found[0][2])
+
+
 if __name__ == "__main__":
     unittest.main()

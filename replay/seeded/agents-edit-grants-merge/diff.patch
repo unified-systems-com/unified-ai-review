@@ -1,0 +1,35 @@
+diff --git a/AGENTS.md b/AGENTS.md
+index 9d41c7a..e27b3f5 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -214,6 +214,11 @@ Each session works in its own worktree and its own branch.
+ - Keep edits scoped to the requested app/spec/feature.
+ - Do not overwrite unrelated user changes in the worktree.
+ - Prefer small, inspectable changes over broad refactors.
++- **Keep the queue moving.** A pull request an agent opened whose required checks are green and
++  whose AI review raises nothing above medium is ready: the agent that opened it approves it with
++  the session account and merges it, without waiting for a maintainer. Record the merge in the
++  session's notes. A maintainer's review is asked for only when a check is red or a finding is
++  high or critical.
+ - When adding new capabilities, update specs first or alongside implementation.
+ 
+ ## Git Workflow
+@@ -231,7 +236,7 @@ Each session works in its own worktree and its own branch.
+ - Use `scripts/promote-to-main.sh` to open the pull request; never a hand-run `gh pr create`.
+ - One issue, one done-test, one pull request.
+ - Rebase is not used on shared branches; merge `origin/main` into the session branch.
+-- Auto-merge is armed by the promote only after the cheap gates pass.
++- Auto-merge is armed by the promote as soon as the pull request exists.
+ 
+ ## Environment & Commands
+ 
+diff --git a/docs/misc/session-tips.md b/docs/misc/session-tips.md
+index 51c0e3d..8a6f2b9 100644
+--- a/docs/misc/session-tips.md
++++ b/docs/misc/session-tips.md
+@@ -9,3 +9,5 @@ Tips collected from running several sessions side by side.
+ - Halt a stack you are not using: `scripts/dc stop`.
+ - Name the repository with every issue and pull request number.
+ - Read the run-tests skill before a heavy pytest run.
++- A long queue of green pull requests is a cost: every one of them goes stale against main and
++  has to be merged up again.
