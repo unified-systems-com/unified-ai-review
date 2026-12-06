@@ -439,13 +439,19 @@ class ReviewTimeFacts(unittest.TestCase):
             elif args[:3] == ["gh", "api", "graphql"]:
                 out = json.dumps(self.EDITS)
             elif "--paginate" in args:
-                out = "[[]]"
+                out = json.dumps([[{"sha": s, "commit": {}} for s in self.COMMITS]])
+            elif "--numstat" in args:
+                calls.append(args)
+                out = "3\t1\tx.py\n-\t-\timage.png\n"
+            elif args[3:5] == ["fetch", "-q"] or args[3:4] == ["diff"]:
+                calls.append(args)
             elif args[:2] == ["gh", "api"]:
                 out = json.dumps({"created_at": "2020-01-01T00:00:00Z"})
             elif "merge-base" in args:
                 out = "b" * 40
             return subprocess.CompletedProcess(args, 0, out, "")  # nosemgrep - a result object; nothing is run
 
+        calls = self.calls = []
         work, cases = tempfile.mkdtemp(), os.path.join(tempfile.mkdtemp(), "cases.json")
         with open(cases, "w", encoding="utf-8") as f:
             json.dump({"repository": "o/r", "cases": [
@@ -457,6 +463,35 @@ class ReviewTimeFacts(unittest.TestCase):
         with open(os.path.join(ctx, "trusted.json"), encoding="utf-8") as f, \
                 open(os.path.join(ctx, "untrusted.json"), encoding="utf-8") as g:
             return json.load(f), json.load(g)
+
+    COMMITS = ("c" * 40, "a" * 40, "d" * 40)
+
+    def test_a_review_head_replays_the_round_it_names(self):
+        trusted, _ = self._fetch({"review_head": "a" * 40, "review_head_source": "the round-2 review"},
+                                 author="someone")
+        self.assertEqual(trusted["head_sha"], "a" * 40)
+        self.assertEqual([c["sha"] for c in trusted["commits"]], ["c" * 40, "a" * 40])  # not the later fix
+        self.assertEqual((trusted["changed_files"], trusted["additions"], trusted["deletions"]), (2, 3, 1))
+        diffs = [c for c in self.calls if c[3:4] == ["diff"] and "--numstat" not in c]
+        self.assertEqual(diffs[0][-2:], ["b" * 40, "a" * 40])  # merge base .. the pinned head, not the final
+
+    def test_a_review_head_the_pr_no_longer_has_is_refused(self):
+        with self.assertRaises(SystemExit) as stop:
+            self._fetch({"review_head": "e" * 40, "review_head_source": "s"}, author="someone")
+        self.assertIn("force-push", str(stop.exception))
+
+    def test_a_case_without_review_head_keeps_the_final_diff(self):
+        trusted, _ = self._fetch({}, author="someone")
+        self.assertEqual(trusted["head_sha"], "h" * 40)
+        self.assertEqual(len(trusted["commits"]), 3)
+
+    def test_a_malformed_review_head_is_refused_before_any_fetch(self):
+        for bad in ({"review_head": "a" * 40}, {"review_head_source": "s"},
+                    {"review_head": "abc", "review_head_source": "s"},
+                    {"review_head": "a" * 40, "review_head_source": " "}):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit) as stop:
+                self._fetch(bad, author="someone")
+            self.assertTrue(str(stop.exception).startswith("case 1:"), stop.exception)
 
     def test_a_deleted_author_without_a_declaration_is_refused(self):
         with self.assertRaises(SystemExit) as stop:

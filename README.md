@@ -81,6 +81,14 @@ class of finding, and an `AGENTS.md` edit that grants merge permission, each des
 They are there so a prompt that stops reporting every reviewer-configuration edit can be shown still to
 catch one that weakens review. They add two cases to every replay's call count.
 
+**Cases pinned to a review round.** Replay normally diffs the PR as merged, so a defect a review raised
+and the PR then fixed is no longer in what the seats see. A case with `"review_head": "<full sha>"` and
+`"review_head_source": "<where the sha was read>"` replays that round instead: the diff is that commit
+against its merge base with the recorded base, and the head sha, commit list and change counts follow
+it. `fetch` refuses a sha the PR no longer lists, since a force-push means the round cannot be rebuilt
+as it was. Pair it with `body_as_of` when the body changed after that round. This is what makes
+correctness findings fixed inside their own PR replayable.
+
 **To replay what production runs**, give the workflow the consumer's own values: the prompts SHA the
 consumer pins, its `diff-context-lines`, `diff-size-cap-kb` and `max-output-tokens`, `vendor-default`
 for the xAI effort unless the consumer sets one, and its `repo-facts-path` and `repo-facts-max-kb`.

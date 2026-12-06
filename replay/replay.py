@@ -34,6 +34,11 @@ time, so `draft` and the commit list reflect the merged PR. Two exceptions are d
 case: `body_as_of` reads the body as it stood at that time from its edit history (the diff is
 still the final one), and `author_at_review` states the login of an author whose account was
 since deleted, which GitHub now reports as `ghost`; the association stays as GitHub reports it.
+A third, `review_head`, pins the commit a review round actually saw: the diff is that commit
+against its merge base with the recorded base, and the head sha, commit list and change counts
+follow it. It is how a finding fixed later in the same PR stays replayable, since the final diff
+no longer holds it. `review_head_source` says where the sha was read from; pair it with
+`body_as_of` when the body changed after that round.
 
 PR titles, bodies and diffs are attacker-controlled text. They are written to files and
 passed to the seats as data; they never reach a shell command or a file name (file names
@@ -82,6 +87,7 @@ CUT_OFF = "REVIEW CUT OFF"
 # A login GitHub itself could report, so a declaration cannot name an identity no review could have seen.
 LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?$")
 ISO_TIME = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
+FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 # A seeded case is a written pull request, kept as three files under replay/seeded/<name>/: it has
 # no pull request on GitHub to fetch. Its name is a plain directory name, never a path.
 SEEDED_NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -108,7 +114,16 @@ def load_cases(path):
                              "the source it was read from; the association is never declared")
         if "body_as_of" in case and not ISO_TIME.match(str(case["body_as_of"])):
             raise SystemExit(f"case {case['pr']}: body_as_of must be a UTC time like 2026-09-18T00:03:43Z")
+        if ("review_head" in case) != ("review_head_source" in case):
+            raise SystemExit(f"case {case['pr']}: review_head and review_head_source go together")
+        if "review_head" in case and not (FULL_SHA.match(str(case["review_head"]))
+                                          and isinstance(case["review_head_source"], str)
+                                          and case["review_head_source"].strip()):
+            raise SystemExit(f"case {case['pr']}: review_head is a full 40-character commit sha, with the "
+                             "source it was read from")
         if "seeded" in case:
+            if "review_head" in case:
+                raise SystemExit(f"case {case['pr']}: a seeded case has no review round to pin")
             if not SEEDED_NAME.match(str(case["seeded"])):
                 raise SystemExit(f"case {case['pr']}: seeded names a plain directory under replay/seeded/")
             if "body_as_of" in case or "author_at_review" in case:
@@ -188,6 +203,22 @@ def place_seeded(case, d):
     shutil.copyfile(os.path.join(src, "untrusted.json"), os.path.join(d, "inputs", "ctx", "untrusted.json"))
 
 
+def _final_span(repo_dir, pr, info, merge, parents):
+    """The diff span of the PR as merged (or as last pushed): what every case without a review_head replays."""
+    if len(parents) == 2:
+        # A true merge commit: against its first parent, as capture diffs the test merge.
+        return [f"{merge}^1", merge], f"merge {merge[:12]}"
+    # Never merged, or merged by squash or rebase: merge_commit_sha is then a single
+    # rebased commit and its first parent would drop every earlier commit of the PR.
+    # Use the PR head against its merge base with the recorded base instead, which is
+    # what a test merge would have shown (a closed PR still has its head ref).
+    head = info["head"]["sha"]
+    _run(["git", "-C", repo_dir, "fetch", "-q", "origin", f"pull/{int(pr)}/head", info["base"]["sha"]])
+    base = _run(["git", "-C", repo_dir, "merge-base", info["base"]["sha"], head]).stdout.strip()
+    kind = "unmerged" if not merge else "squash/rebase-merged"
+    return [base, head], f"{kind}, head {head[:12]} vs merge base {base[:12]}"
+
+
 def fetch(args):
     doc = load_cases(args.cases)
     repo = doc["repository"]
@@ -203,23 +234,19 @@ def fetch(args):
             continue
         info = json.loads(_run(["gh", "api", f"repos/{repo}/pulls/{pr}"]).stdout)
         merge = info.get("merge_commit_sha") if info.get("merged_at") else None
+        review_head = case.get("review_head")
         parents = []
-        if merge:
-            _run(["git", "-C", args.repo_dir, "fetch", "-q", "origin", merge])
-            parents = _run(["git", "-C", args.repo_dir, "rev-list", "--parents", "-n", "1", merge]).stdout.split()[1:]
-        if len(parents) == 2:
-            # A true merge commit: against its first parent, as capture diffs the test merge.
-            span, how = [f"{merge}^1", merge], f"merge {merge[:12]}"
+        if review_head:
+            # The commit a review round saw, against its merge base with the recorded base: what
+            # that round's test merge showed, unless the base moved under the PR before it.
+            _run(["git", "-C", args.repo_dir, "fetch", "-q", "origin", review_head, info["base"]["sha"]])
+            base = _run(["git", "-C", args.repo_dir, "merge-base", info["base"]["sha"], review_head]).stdout.strip()
+            span, how = [base, review_head], f"review head {review_head[:12]} vs merge base {base[:12]}"
         else:
-            # Never merged, or merged by squash or rebase: merge_commit_sha is then a single
-            # rebased commit and its first parent would drop every earlier commit of the PR.
-            # Use the PR head against its merge base with the recorded base instead, which is
-            # what a test merge would have shown (a closed PR still has its head ref).
-            head = info["head"]["sha"]
-            _run(["git", "-C", args.repo_dir, "fetch", "-q", "origin", f"pull/{int(pr)}/head", info["base"]["sha"]])
-            base = _run(["git", "-C", args.repo_dir, "merge-base", info["base"]["sha"], head]).stdout.strip()
-            kind = "unmerged" if not merge else "squash/rebase-merged"
-            span, how = [base, head], f"{kind}, head {head[:12]} vs merge base {base[:12]}"
+            if merge:
+                _run(["git", "-C", args.repo_dir, "fetch", "-q", "origin", merge])
+                parents = _run(["git", "-C", args.repo_dir, "rev-list", "--parents", "-n", "1", merge]).stdout.split()[1:]
+            span, how = _final_span(args.repo_dir, pr, info, merge, parents)
         diff = _run(["git", "-C", args.repo_dir, "diff", f"-U{args.context_lines}", *span]).stdout
         raw = diff.encode("utf-8")
         cap = args.cap_kb * 1024
@@ -251,12 +278,24 @@ def fetch(args):
                                    f"repos/{repo}/pulls/{pr}/commits?per_page=100"]).stdout)
         commits = [{"sha": c["sha"], "signature_verified": bool((c["commit"].get("verification") or {}).get("verified"))}
                    for page in commits for c in page]
+        head_sha, counts = info["head"]["sha"], (info["changed_files"], info["additions"], info["deletions"])
+        if review_head:
+            shas = [c["sha"] for c in commits]
+            if review_head not in shas:
+                raise SystemExit(f"PR {pr}: review_head {review_head[:12]} is not one of the PR's commits; "
+                                 "a force-push replaced it, so the round it names cannot be rebuilt as it was")
+            commits = commits[:shas.index(review_head) + 1]
+            numstat = _run(["git", "-C", args.repo_dir, "diff", "--numstat", *span]).stdout.splitlines()
+            rows = [line.split("\t") for line in numstat if line.strip()]
+            counts = (len(rows), sum(int(r[0]) for r in rows if r[0].isdigit()),
+                      sum(int(r[1]) for r in rows if r[1].isdigit()))
+            head_sha = review_head
         trusted = {  # the context job's shape (review.yml)
             "pr_number": info["number"], "repository": repo, "head_repo": info["head"]["repo"]["full_name"]
-            if info["head"].get("repo") else None, "head_sha": info["head"]["sha"], "base_ref": info["base"]["ref"],
+            if info["head"].get("repo") else None, "head_sha": head_sha, "base_ref": info["base"]["ref"],
             "base_sha": info["base"]["sha"], "author": author, "author_association": association,
-            "author_account_created": created, "changed_files": info["changed_files"],
-            "additions": info["additions"], "deletions": info["deletions"], "draft": info["draft"],
+            "author_account_created": created, "changed_files": counts[0],
+            "additions": counts[1], "deletions": counts[2], "draft": info["draft"],
             "commits_listed": len(commits), "commits": commits,
         }
         with open(os.path.join(d, "inputs", "ctx", "trusted.json"), "w", encoding="utf-8") as f:
