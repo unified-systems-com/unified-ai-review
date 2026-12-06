@@ -170,6 +170,20 @@ class LabelsAreChecked(Files):
         self.refuses(lambda d: d["labels"][0]["match"].update(any=[""]), "lower-case string")
         self.refuses(lambda d: d["labels"][1].update(id="1-tarball"), "id must be unique")
 
+    def test_low_counts_as_caught_needs_its_ruling_and_a_must_flag_label(self):
+        self.refuses(lambda d: d["labels"][0].update(low_counts_as_caught=True), "states exactly `ruling`")
+        self.refuses(lambda d: d["labels"][0].update(low_counts_as_caught={"ruling": " "}), "states exactly `ruling`")
+        self.refuses(lambda d: d["labels"][1].update(low_counts_as_caught={"ruling": "r"}), "is for a must-flag label")
+
+    def test_a_ruled_label_says_low_is_the_catch_and_still_shows_its_above_low_count(self):
+        doc = json.loads(json.dumps(LABELS))
+        doc["labels"][0]["low_counts_as_caught"] = {"ruling": "maintainer, 2026-12-06"}
+        self.write_labels(doc)
+        work = Work(self.tmp.name, "w", {1: [review(("low", "tarball signature is not verified", "compiled bytes"))]})
+        out = self.run_cli("score", "--cases", self.cases, "--labels", self.labels, "--work", work.path)
+        self.assertIn("| 1-tarball | confirmed | 1 | 0 | 1 | yes, by ruling |", out)
+        self.assertIn("a finding at low counts as the catch (maintainer, 2026-12-06)", out)
+
     def test_the_shipped_labels_cover_the_shipped_cases(self):
         cases = replay.load_cases(os.path.join(ROOT, "replay", "cases.json"))
         labels = labelled.load_labels(os.path.join(ROOT, "replay", "labels.json"), cases)

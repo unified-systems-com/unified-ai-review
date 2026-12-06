@@ -73,6 +73,12 @@ def load_labels(path, cases):
         for field in ("what", "evidence"):
             if not isinstance(label.get(field), str) or not label[field].strip():
                 raise SystemExit(f"label {ident}: {field} must say, for a human, what the label means and rests on")
+        ruled = label.get("low_counts_as_caught")
+        if ruled is not None:
+            if label["kind"] != "must-flag":
+                raise SystemExit(f"label {ident}: low_counts_as_caught is for a must-flag label")
+            if not isinstance(ruled, dict) or set(ruled) != {"ruling"} or not str(ruled["ruling"]).strip():
+                raise SystemExit(f"label {ident}: low_counts_as_caught states exactly `ruling`: who decided it, and when")
         match = label.get("match")
         if not isinstance(match, dict) or set(match) != {"in", "all", "any"}:
             raise SystemExit(f"label {ident}: match states exactly `in`, `all` and `any`")
@@ -204,9 +210,15 @@ def score(args):
                 above = sum(r["matched_above_low"] for _, r in rows)
                 print(f"Caught at any severity in {caught} of {runs} runs ({_pct(wilson(caught, runs))}); "
                       f"above low in {above} of {runs} ({_pct(wilson(above, runs))}).\n")
-                print("| label | status | caught | above low | of runs |\n| --- | --- | --- | --- | --- |")
+                print("| label | status | caught | above low | of runs | low counts as caught |\n"
+                      "| --- | --- | --- | --- | --- | --- |")
                 for ident, r in rows:
-                    print(f"| {ident} | {by_id[ident]['status']} | {r['matched']} | {r['matched_above_low']} | {r['runs']} |")
+                    ruled = "yes, by ruling" if by_id[ident].get("low_counts_as_caught") else "-"
+                    print(f"| {ident} | {by_id[ident]['status']} | {r['matched']} | {r['matched_above_low']} | {r['runs']} | {ruled} |")
+                for ident, _ in rows:
+                    if by_id[ident].get("low_counts_as_caught"):
+                        print(f"\n`{ident}`: a finding at low counts as the catch "
+                              f"({by_id[ident]['low_counts_as_caught']['ruling']}). Its above-low count is still shown.")
             else:
                 recur = sum(r["matched_above_low"] for _, r in rows)
                 any_sev = sum(r["matched"] for _, r in rows)
