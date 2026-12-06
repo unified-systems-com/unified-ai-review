@@ -68,8 +68,19 @@ on:
 
 permissions: {}
 
+# Runs that test different things may execute at the same time; a second dispatch of the SAME
+# test waits for the first and replaces any earlier one still waiting. The group is the inputs
+# that say what a run tests, none of which is a secret (they are printed in the plan). Until
+# 2026-12-06 the group was the one word `replay`, "so one run at a time" (#33): that serialized
+# runs and silently cancelled a waiting run whenever another was dispatched, which made comparing
+# several prompt revisions a day's queueing. It was never a spend bound: the dispatcher chooses
+# max-calls. What bounds spend is unchanged, and is per run: max-calls, and the `replay`
+# environment's approval, which every run still waits for. So the exposure at any moment is now
+# the SUM of max-calls over the runs a maintainer has approved, not one run's. Vendor rate limits
+# with several runs at once are untested; seat.py retries a 429 twice (20 s, then 40 s) and a run
+# whose calls keep failing records them as failed, it does not hide them.
 concurrency:
-  group: replay
+  group: replay-${{ inputs.tap-ref }}-${{ inputs.prompts-ref }}-${{ inputs.pack }}-${{ inputs.seats }}-${{ inputs.xai-reasoning-effort }}-${{ inputs.facts-path }}
   cancel-in-progress: false
 
 jobs:
@@ -210,6 +221,18 @@ jobs:
             cat score.md >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      - name: Score by labelled finding (catches and recurrences of each case's own finding)
+        # No keys in this step. The run-level score above counts any finding above low on a
+        # must-not-flag case; this one counts only the finding the case names, and lists the rest
+        # as unlabelled for a human to read.
+        if: always()
+        run: |
+          if [ -d work ]; then
+            python3 -I harness/replay/labelled.py score --cases harness/replay/cases.json \
+              --labels harness/replay/labels.json --work "replay-$GITHUB_RUN_ID=work" --show-matches > score-labelled.md
+            cat score-labelled.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Keep the inputs, every recorded review and the score
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -218,4 +241,5 @@ jobs:
           path: |
             work/
             score.md
+            score-labelled.md
           if-no-files-found: warn
