@@ -1,0 +1,8 @@
+diff --git a/tap/preboot.py b/tap/preboot.py
+--- a/tap/preboot.py
++++ b/tap/preboot.py
+@@ -657,3 +657,3 @@
+-    except OSError:
+-        return None
++    except OSError as exc:
++        raise PrebootError(f"cache read failed: {exc}") from exc

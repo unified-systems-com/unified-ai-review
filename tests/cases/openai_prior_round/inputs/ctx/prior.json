@@ -1,0 +1,10 @@
+{
+  "status": "prior-found",
+  "prior_head": "1111111111111111111111111111111111111111",
+  "current_head": "2222222222222222222222222222222222222222",
+  "delta_status": "ahead",
+  "replies": [
+    {"login": "maintainer", "association": "OWNER", "created_at": "2026-12-07T05:00:00Z", "kind": "issue comment",
+     "body": "Round 1 answers. Medium (cache miss): fixed in 2222222, the read now raises. Low (docs): pre-existing, not changed."}
+  ]
+}

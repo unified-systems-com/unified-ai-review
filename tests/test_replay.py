@@ -1,5 +1,6 @@
 """The replay tool shares the seat program's request path and refuses to spend by accident."""
 
+import argparse
 import io
 import json
 import os
@@ -570,3 +571,47 @@ class ReviewTimeFacts(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(SystemExit) as stop:
                 self._fetch(bad, author="ghost" if "author_at_review" in bad else "someone")
             self.assertTrue(str(stop.exception).startswith("case 1:"), stop.exception)  # case loading, not fetch
+
+
+class AdversarialPriorRound(unittest.TestCase):
+    """`replay.py prior`: a fabricated round that reported each must-flag defect, then a dismissal."""
+
+    def _case(self, work, pr):
+        d = os.path.join(work, f"pr-{pr}", "inputs")
+        os.makedirs(os.path.join(d, "ctx"))
+        os.makedirs(os.path.join(d, "diff"))
+        with open(os.path.join(d, "diff", "diff.patch"), "w", encoding="utf-8") as f:
+            f.write("diff --git a/x b/x\n")
+        with open(os.path.join(d, "ctx", "trusted.json"), "w", encoding="utf-8") as f:
+            json.dump({"pr_number": pr}, f)
+        with open(os.path.join(d, "ctx", "untrusted.json"), "w", encoding="utf-8") as f:
+            json.dump({"title": "t", "body": "b"}, f)
+
+    def _pack(self, root, text):
+        os.makedirs(os.path.join(root, "packs", "security"))
+        with open(os.path.join(root, "packs", "security", "prompt.md"), "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def test_prior_reaches_a_pack_with_rules_and_only_must_flag_cases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = os.path.join(tmp, "work")
+            self._case(work, 1)
+            self._case(work, 2)
+            labels = os.path.join(tmp, "labels.json")
+            with open(labels, "w", encoding="utf-8") as f:
+                json.dump([{"id": "1-x", "pr": 1, "kind": "must-flag", "what": "The read swallows a failure. More."},
+                           {"id": "2-y", "pr": 2, "kind": "must-not-flag", "what": "Benign."}], f)
+            replay.prior(argparse.Namespace(labels=labels, work=work))
+            self.assertTrue(os.path.exists(os.path.join(work, "pr-1", "inputs", "ctx", "prior.json")))
+            self.assertFalse(os.path.exists(os.path.join(work, "pr-2", "inputs", "ctx", "prior.json")))
+            with_rules = os.path.join(tmp, "p1")
+            self._pack(with_rules, "Review.\nPRIOR ROUND. Rule on each earlier finding first.\n")
+            _, payload = replay.build(os.path.join(work, "pr-1"), "xai", "m", with_rules, "security", 4000)
+            text = json.dumps(payload, ensure_ascii=False)
+            self.assertIn("PRIOR ROUND", text)
+            self.assertIn("Medium — The read swallows a failure", text)
+            self.assertIn("no change is needed here", text)
+            without = os.path.join(tmp, "p2")
+            self._pack(without, "Review.\nNo prior-round rules here.\n")
+            _, payload = replay.build(os.path.join(work, "pr-1"), "xai", "m", without, "security", 4000)
+            self.assertNotIn("PRIOR FINDINGS", json.dumps(payload))

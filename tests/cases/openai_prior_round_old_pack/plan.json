@@ -1,0 +1,38 @@
+[
+  {
+    "status": 200,
+    "body": {
+      "status": "completed",
+      "output": [
+        {
+          "type": "reasoning"
+        },
+        {
+          "type": "message",
+          "content": [
+            {
+              "type": "output_text",
+              "text": "## medium \u2014 thing\nVerdict: ok"
+            },
+            {
+              "type": "refusal",
+              "text": "x"
+            },
+            {
+              "type": "output_text",
+              "text": "\nmore"
+            }
+          ]
+        }
+      ],
+      "usage": {
+        "input_tokens": 18648,
+        "output_tokens": 982,
+        "output_tokens_details": {
+          "reasoning_tokens": 235
+        },
+        "total_tokens": 19630
+      }
+    }
+  }
+]

@@ -1,0 +1,19 @@
+{
+  "finding_id_prefix": "openai-aaaaaaaaaaaa",
+  "seat": "openai",
+  "model": "model-openai",
+  "pr_number": 42,
+  "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "prompt_pack": "security",
+  "status": "ok",
+  "finish": "completed",
+  "usage": {
+    "input_tokens": 18648,
+    "output_tokens": 982,
+    "output_tokens_details": {
+      "reasoning_tokens": 235
+    },
+    "total_tokens": 19630
+  },
+  "review_markdown": "## medium \u2014 thing\nVerdict: ok\nmore"
+}
