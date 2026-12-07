@@ -107,6 +107,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      issues: read  # the PR's own conversation: the prior review and the replies to it
     outputs:
       found: ${{ steps.resolve.outputs.found }}
       pr_number: ${{ steps.resolve.outputs.pr_number }}
@@ -235,6 +236,117 @@ jobs:
                   '{path: $path, read_at_sha: $sha, status: $status, bytes: $bytes, max_kb: $max_kb}' \
                   > ctx/facts.json
           fi
+
+      - name: Gather the prior round (the re-review contract, unified-ai-review#2)
+        if: steps.resolve.outputs.found == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.resolve.outputs.pr_number }}
+        run: |
+          set -euo pipefail
+          # A re-review reads its own previous review, the replies written since, and the diff
+          # since the head it covered, instead of starting cold. Only the bot's own marker
+          # comment counts as the previous review: a human comment that starts with the
+          # marker is not one. No prior review, or a re-run on the same head, means a first
+          # round, and the seats get exactly the input they got before this existed.
+          gh api --paginate "repos/$REPO/issues/$PR_NUMBER/comments?per_page=100" | jq -s 'add // []' > prior-issue-comments.json
+          jq '[.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- unified-ai-review -->")))] | first // empty' \
+            prior-issue-comments.json > prior-marker.json
+          if [ ! -s prior-marker.json ]; then
+            echo "First round on #$PR_NUMBER: no earlier review to carry forward."
+            exit 0
+          fi
+          # A review whose screens found injection indicators is not carried forward: its text is
+          # what the screen flagged, and the next round reviews cold instead.
+          if jq -r '.body' prior-marker.json | grep -q 'INJECTION INDICATORS DETECTED'; then
+            echo "The earlier review was flagged for injection indicators; reviewing this push as a first round."
+            exit 0
+          fi
+          prior_head=$(jq -r '.body' prior-marker.json | grep -o 'unified-ai-review:head=[0-9a-f]\{40\}' | head -1 | cut -d= -f2 || true)
+          if [ "$prior_head" = "$HEAD_SHA" ]; then
+            echo "The earlier review covered this same head; reviewing it as a first round."
+            exit 0
+          fi
+          gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/comments?per_page=100" | jq -s 'add // []' > prior-review-comments.json
+          gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/reviews?per_page=100" | jq -s 'add // []' > prior-reviews.json
+          gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files?per_page=100" | jq -s 'add // [] | map(.filename)' > prior-pr-files.json
+          delta_status=unknown
+          if [ -z "$prior_head" ]; then
+            delta_status="unavailable: the earlier review predates head recording"
+          elif gh api "repos/$HEAD_REPO/compare/$prior_head...$HEAD_SHA" > prior-compare.json 2> prior-compare.err; then
+            delta_status=$(jq -r '.status' prior-compare.json)
+          else
+            delta_status="unavailable: the earlier head is no longer reachable (history rewritten)"
+            echo '{}' > prior-compare.json
+          fi
+          [ -f prior-compare.json ] || echo '{}' > prior-compare.json
+          PRIOR_HEAD="${prior_head:-unknown}" DELTA_STATUS="$delta_status" python3 -I - <<'PY'
+          import json, os, re
+          marker = json.load(open("prior-marker.json"))
+          since = marker["updated_at"]
+          # Effective permission, not author_association: MEMBER means org membership, which can be
+          # read-only. Each candidate is checked once against the API; a check that cannot be made
+          # (an error, a removed account) excludes that account's replies rather than trusting them.
+          import subprocess
+          allowed = {}
+          def can_write(login):
+              if login not in allowed:
+                  got = subprocess.run(["gh", "api", f"repos/{os.environ['REPO']}/collaborators/{login}/permission",
+                                        "--jq", ".permission"], capture_output=True, text=True)
+                  allowed[login] = got.returncode == 0 and got.stdout.strip() in ("admin", "maintain", "write")
+              return allowed[login]
+          def human(c):
+              u = c.get("user") or {}
+              return u.get("type") != "Bot" and bool(u.get("login")) and can_write(u["login"])
+          replies = []
+          for kind, path, stamp in (("issue comment", "prior-issue-comments.json", "created_at"),
+                                    ("review comment", "prior-review-comments.json", "created_at"),
+                                    ("review", "prior-reviews.json", "submitted_at")):
+              for c in json.load(open(path)):
+                  body = (c.get("body") or "").strip()
+                  when = c.get(stamp) or ""
+                  if body and when > since and human(c):
+                      where = (" on " + c["path"] + ":" + str(c.get("line") or c.get("original_line") or "")) if c.get("path") else ""
+                      replies.append({"login": c["user"]["login"], "association": c["author_association"],
+                                      "created_at": when, "kind": kind + where, "body": body})
+          replies.sort(key=lambda r: r["created_at"])
+          # The previous review's own text, one section per seat, as the comment job wrote it.
+          # Split only at the comment job's own section headings: a seat's findings use ### headings
+          # too ("### Medium — ..."), and splitting at every one cut a seat's section at its first finding.
+          titles = {"Codex seat (OpenAI)": "openai", "Grok seat (xAI)": "xai"}
+          ends = [*titles, "Deterministic screens (no model)"]
+          bounds = sorted((m.start(), m.end(), m.group(1)) for m in
+                          re.finditer(r"^### (" + "|".join(map(re.escape, ends)) + r")[ \t]*$", marker["body"], flags=re.M))
+          os.makedirs("ctx/prior", exist_ok=True)
+          for i, (_, end, title) in enumerate(bounds):
+              seat = titles.get(title)
+              if seat:
+                  stop = bounds[i + 1][0] if i + 1 < len(bounds) else len(marker["body"])
+                  open(f"ctx/prior/{seat}.md", "w", encoding="utf-8").write(marker["body"][end:stop].strip() + "\n")
+          # The diff since the reviewed head, limited to the files this PR changes: a merge of
+          # the base branch brings in the base's changes too, and those are not this PR's.
+          files = set(json.load(open("prior-pr-files.json")))
+          compare = json.load(open("prior-compare.json"))
+          chunks = []
+          for f in compare.get("files", []):
+              if f["filename"] in files:
+                  patch = f.get("patch")
+                  chunks.append(f"diff --git a/{f['filename']} b/{f['filename']}\n"
+                                + (patch if patch else "(GitHub sent no patch for this file: binary or too large)") + "\n")
+          open("ctx/prior/delta.patch", "w", encoding="utf-8").write("".join(chunks))
+          json.dump({"status": "prior-found", "prior_head": os.environ["PRIOR_HEAD"],
+                     "current_head": os.environ["HEAD_SHA"], "delta_status": os.environ["DELTA_STATUS"],
+                     "reviewed_at": since, "replies": replies},
+                    open("ctx/prior.json", "w", encoding="utf-8"), indent=2)
+          refused = sorted(k for k, v in allowed.items() if not v)
+          if refused:
+              print(f"Replies left out (no write permission, or it could not be confirmed): {', '.join(refused)}")
+          print(f"Prior round: head {os.environ['PRIOR_HEAD']}, {len(replies)} replies, "
+                f"{len(chunks)} changed files since, delta {os.environ['DELTA_STATUS']}.")
+          PY
 
       - name: Upload context artifact
         if: steps.resolve.outputs.found == 'true'
@@ -639,6 +751,7 @@ jobs:
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           PR_NUMBER: ${{ needs.context.outputs.pr_number }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           ESCALATE: ${{ needs.screens.outputs.escalate }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         with:
@@ -651,12 +764,18 @@ jobs:
             const readIf = (p) => { try { return fs.readFileSync(p, 'utf8'); } catch { return null; } };
             const clip = (s, n) => (s && s.length > n ? s.slice(0, n) + '\n\n*…clipped for comment length; full text in the run artifacts.*' : s);
 
-            let body = `${marker}\n## Unified AI Review (advisory)\n\n`;
+            // The head this review covers, so the next round can diff from it (unified-ai-review#2).
+            let body = `${marker}\n<!-- unified-ai-review:head=${process.env.HEAD_SHA} -->\n## Unified AI Review (advisory)\n\n`;
             if (process.env.ESCALATE === 'true') {
               body += `> [!CAUTION]\n> **INJECTION INDICATORS DETECTED** — this run is red by design and an out-of-band alert was raised. Treat this PR's content as hostile until reviewed by hand.\n\n`;
             }
+            // A seat's text may itself contain one of this comment's own section headings (echoed PR
+            // text, or a model's choice). Demote any such line, so the next round's prior-round split,
+            // which breaks only at these headings, cannot be steered by a seat (unified-ai-review#48).
+            const ownHeading = /^###[ \t]+(Codex seat \(OpenAI\)|Grok seat \(xAI\)|Deterministic screens \(no model\))[ \t]*$/gm;
+            const demote = (s) => (s ? s.replace(ownHeading, '#### $1') : s);
             for (const seat of ['openai', 'xai']) {
-              const section = readIf(`results/seat-${seat}/section.md`);
+              const section = demote(readIf(`results/seat-${seat}/section.md`));
               body += `### ${seatTitle[seat]}\n\n`;
               body += section
                 ? clip(section, 28000) + '\n\n'

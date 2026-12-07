@@ -1,0 +1,2 @@
+::notice::pack security has no PRIOR ROUND rules; seat openai reviews this push as a first round.
+seat openai verdict recorded (34 chars)
