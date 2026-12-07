@@ -9,6 +9,7 @@ only: the job installs nothing.
 """
 
 import json
+import re
 import os
 import sys
 import time
@@ -290,7 +291,7 @@ def main():
     # The prior round goes only to a pack that has rules for it: a pin that lags the harness must
     # not hand a seat earlier findings and replies with nothing telling it how to treat them.
     prior_block = read_prior(seat)
-    if prior_block and "PRIOR ROUND" not in system_prompt:
+    if prior_block and not re.search(r"^PRIOR ROUND\.", system_prompt, flags=re.M):
         print(f"::notice::pack {pack} has no PRIOR ROUND rules; seat {seat} reviews this push as a first round.")
         prior_block = ""
     user_input = assemble_input(trusted, untrusted, diff, read_facts(), prior_block)

@@ -769,8 +769,13 @@ jobs:
             if (process.env.ESCALATE === 'true') {
               body += `> [!CAUTION]\n> **INJECTION INDICATORS DETECTED** — this run is red by design and an out-of-band alert was raised. Treat this PR's content as hostile until reviewed by hand.\n\n`;
             }
+            // A seat's text may itself contain one of this comment's own section headings (echoed PR
+            // text, or a model's choice). Demote any such line, so the next round's prior-round split,
+            // which breaks only at these headings, cannot be steered by a seat (unified-ai-review#48).
+            const ownHeading = /^###[ \t]+(Codex seat \(OpenAI\)|Grok seat \(xAI\)|Deterministic screens \(no model\))[ \t]*$/gm;
+            const demote = (s) => (s ? s.replace(ownHeading, '#### $1') : s);
             for (const seat of ['openai', 'xai']) {
-              const section = readIf(`results/seat-${seat}/section.md`);
+              const section = demote(readIf(`results/seat-${seat}/section.md`));
               body += `### ${seatTitle[seat]}\n\n`;
               body += section
                 ? clip(section, 28000) + '\n\n'
