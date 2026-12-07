@@ -60,6 +60,35 @@ class SameRequestAsProduction(unittest.TestCase):
                 replay.build(case, "fireworks", refused, prompts, "security", 32000)
         self.assertEqual(replay.KEY_ENV["fireworks"], "FIREWORKS_API_KEY")
 
+    def test_the_openrouter_seat_takes_a_listed_model_and_routes_only_to_allowed_hosts(self):
+        case = os.path.join(CASES, "xai_ok_truncated_facts")
+        prompts = os.path.join(case, "inputs", "prompts")
+        url, payload = replay.build(case, "openrouter", "qwen/qwen3-coder", prompts, "security", 32000)
+        self.assertEqual(url, "https://openrouter.ai/api/v1/chat/completions")
+        # The xAI chat body with the model swapped, plus the routing every request carries.
+        _, xai = replay.build(case, "xai", "qwen/qwen3-coder", prompts, "security", 32000)
+        routing = payload.pop("provider")
+        self.assertEqual(payload, xai)
+        self.assertEqual(routing["data_collection"], "deny")
+        # An allow-list, never a deny-list: a host OpenRouter adds later serves nothing until listed.
+        self.assertNotIn("ignore", routing)
+        china = {"alibaba", "baidu", "deepseek", "minimax", "moonshotai", "siliconflow", "stepfun", "tencent",
+                 "xiaomi", "z-ai"}
+        self.assertFalse(china & set(routing["only"]), routing["only"])
+        for refused in ("moonshotai/kimi-k3.1-pro", "qwen/qwen3-coder:free", ""):
+            with self.assertRaises(ValueError):
+                replay.build(case, "openrouter", refused, prompts, "security", 32000)
+        self.assertEqual(replay.KEY_ENV["openrouter"], "OPENROUTER_API_KEY")
+        self.assertEqual(replay.seat.EXTRA_HEADERS["openrouter"], {"X-OpenRouter-Metadata": "enabled"})
+
+    def test_a_held_request_cannot_change_the_routing_every_later_request_carries(self):
+        case = os.path.join(CASES, "xai_ok_truncated_facts")
+        prompts = os.path.join(case, "inputs", "prompts")
+        _, first = replay.build(case, "openrouter", "qwen/qwen3-coder", prompts, "security", 32000)
+        first["provider"]["only"].append("alibaba")
+        _, second = replay.build(case, "openrouter", "qwen/qwen3-coder", prompts, "security", 32000)
+        self.assertNotIn("alibaba", second["provider"]["only"])
+
     def test_an_unknown_reasoning_effort_is_refused(self):
         case = os.path.join(CASES, "xai_ok_truncated_facts")
         with self.assertRaises(ValueError):
@@ -188,7 +217,7 @@ class Resume(unittest.TestCase):
             json.dump({"status": "ok"}, f)
         calls = []
         saved_call, saved_key = replay.seat.call_vendor, os.environ.get("OPENAI_API_KEY")
-        replay.seat.call_vendor = lambda url, payload, key: calls.append(1) or {
+        replay.seat.call_vendor = lambda url, payload, key, extra_headers=None: calls.append(1) or {
             "status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": "ok"}]}]}
         os.environ["OPENAI_API_KEY"] = "test"
         out = io.StringIO()
@@ -346,7 +375,7 @@ class SeatsInParallel(unittest.TestCase):
         import threading
         meet = threading.Barrier(2, timeout=10)
 
-        def call(url, payload, key):
+        def call(url, payload, key, extra_headers=None):
             meet.wait()
             return None  # recorded as no-verdict; the timing is what is under test
 
@@ -364,7 +393,7 @@ class SeatsInParallel(unittest.TestCase):
         xai_in_flight = threading.Event()
         xai_calls = []
 
-        def call(url, payload, key):
+        def call(url, payload, key, extra_headers=None):
             if "openai" in url:
                 xai_in_flight.wait(10)  # fail only once the healthy seat has a call in flight
                 failed.set()
@@ -406,7 +435,7 @@ class SeatsInParallel(unittest.TestCase):
         self.assertEqual(len(xai_calls), 1)  # the call in flight finishes; none of the other three start
 
     def test_a_failing_worker_stops_the_run(self):
-        def call(url, payload, key):
+        def call(url, payload, key, extra_headers=None):
             raise RuntimeError("vendor exploded")
 
         with self.assertRaises(RuntimeError):

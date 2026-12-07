@@ -46,7 +46,9 @@ PRs. It is how a prompt, context or model change is judged against data rather t
 output. `fetch` builds each case's diff and trusted facts (no vendor calls); `run` states the call
 count first and spends only with `--yes` under a `--max-calls` ceiling, reading keys from
 `OPENAI_API_KEY` / `XAI_API_KEY` (and `FIREWORKS_API_KEY` for the replay-only `fireworks` seat, which calls
-Fireworks' US-only endpoint and takes only the model ids listed for it); `score` prints a summary for a human to confirm. Every option is
+Fireworks' US-only endpoint and takes only the model ids listed for it; and `OPENROUTER_API_KEY` for the replay-only
+`openrouter` seat, which takes only the code models in `seat.OPENROUTER_MODELS` and routes every request only to the
+hosts in `seat.OPENROUTER_PROVIDER`, none of them in China, with `data_collection: deny`); `score` prints a summary for a human to confirm. Every option is
 explicit; there are no defaults to inherit by accident. Run records stay in the work directory and
 are never committed.
 

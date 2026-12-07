@@ -25,6 +25,11 @@ ENDPOINTS = {
     # (https://docs.fireworks.ai/serverless/us-only-serverless). Replay only: the live review
     # has no such seat.
     "fireworks": "https://us.api.fireworks.ai/inference/v1/chat/completions",
+    # OpenRouter, a pay-per-token gateway in front of many hosts, for the code-specific models no
+    # single host serves (Qwen3 Coder, Codestral). Replay only: the live review has no such seat.
+    # The maintainer relaxed the hosting rule for the replay to "a global pool is fine, never
+    # inside China" (ci-speed Q14a and Q14b, 2026-12-06); OPENROUTER_PROVIDER enforces it on every request.
+    "openrouter": "https://openrouter.ai/api/v1/chat/completions",
 }
 
 # The model ids Fireworks serves on its US-only endpoint, from the table on the page above as
@@ -40,6 +45,33 @@ FIREWORKS_US_MODELS = (
     "accounts/fireworks/routers/glm-5p3-flash-us",
     "accounts/fireworks/models/muse-spark-open",
 )
+
+# The code-specific models the openrouter seat may call (slugs as OpenRouter's model pages show
+# them, read 2026-12-06). Any other id is refused, so a replay input cannot reach a model nobody chose.
+OPENROUTER_MODELS = (
+    "qwen/qwen3-coder",
+    "qwen/qwen3-coder-next",
+    "mistralai/codestral-2508",
+)
+
+# Every openrouter request names the hosts allowed to serve it ("only") instead of the hosts to
+# avoid ("ignore"): an allow-list fails closed, so a host OpenRouter adds later, wherever it is,
+# serves nothing until it is listed here. Each host below is a company outside China, as publicly
+# known; none of the China-linked hosts on https://openrouter.ai/providers (alibaba, baidu,
+# deepseek, minimax, moonshotai, siliconflow, stepfun, tencent, xiaomi, z-ai) is listed.
+# data_collection "deny" routes only to hosts that OpenRouter lists as not storing or training on
+# prompts. If no allowed host serves a model the call fails, which is the intended outcome.
+OPENROUTER_PROVIDER = {
+    "only": ["deepinfra", "parasail", "venice", "mistral", "fireworks", "together", "baseten", "groq",
+             "cerebras", "sambanova", "nebius", "crusoe", "coreweave", "amazon-bedrock", "google-vertex",
+             "azure"],
+    "allow_fallbacks": True,
+    "data_collection": "deny",
+}
+
+# Per-seat request headers beyond auth. OpenRouter reports which host served a call only when asked,
+# and that name is the evidence that the China rule held, so every openrouter call asks.
+EXTRA_HEADERS = {"openrouter": {"X-OpenRouter-Metadata": "enabled"}}
 
 
 def read_facts(ctx_dir="ctx"):
@@ -94,12 +126,15 @@ def build_request(seat, model, system_prompt, user_input, max_out, xai_reasoning
     seat's setting and changes no other seat's request.
 
     The fireworks seat speaks the same chat-completions shape and takes only a model id that
-    Fireworks lists for its US-only endpoint (FIREWORKS_US_MODELS)."""
+    Fireworks lists for its US-only endpoint (FIREWORKS_US_MODELS). The openrouter seat speaks it
+    too, takes only an OPENROUTER_MODELS id, and always carries the OPENROUTER_PROVIDER routing."""
     if seat == "openai":
         return ENDPOINTS[seat], {"model": model, "instructions": system_prompt, "input": user_input,
                                  "max_output_tokens": max_out}
     if seat == "fireworks" and model not in FIREWORKS_US_MODELS:
         raise ValueError(f"the fireworks seat takes a US-only model id, one of {FIREWORKS_US_MODELS}, not {model!r}")
+    if seat == "openrouter" and model not in OPENROUTER_MODELS:
+        raise ValueError(f"the openrouter seat takes one of {OPENROUTER_MODELS}, not {model!r}")
     payload = {"model": model, "max_tokens": max_out,
                "messages": [{"role": "system", "content": system_prompt},
                             {"role": "user", "content": user_input}]}
@@ -107,17 +142,19 @@ def build_request(seat, model, system_prompt, user_input, max_out, xai_reasoning
         if xai_reasoning_effort not in XAI_REASONING_EFFORTS:
             raise ValueError(f"xai reasoning effort must be one of {XAI_REASONING_EFFORTS}, not {xai_reasoning_effort!r}")
         payload["reasoning_effort"] = xai_reasoning_effort
+    if seat == "openrouter":
+        payload["provider"] = {**OPENROUTER_PROVIDER, "only": list(OPENROUTER_PROVIDER["only"])}
     return ENDPOINTS[seat], payload
 
 
-def call_vendor(url, payload, key):
+def call_vendor(url, payload, key, extra_headers=None):
     """Up to three attempts; the parsed response, or None when none succeeded."""
     resp = None
     for attempt in range(3):
         req = urllib.request.Request(
             url,
             data=json.dumps(payload).encode(),
-            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json", **(extra_headers or {})},
         )
         try:
             # url is always one of the fixed https ENDPOINTS above, never input.
@@ -207,7 +244,7 @@ def main():
 
     user_input = assemble_input(trusted, untrusted, diff, read_facts())
     url, payload = build_request(seat, model, system_prompt, user_input, max_out)
-    resp = call_vendor(url, payload, key)
+    resp = call_vendor(url, payload, key, EXTRA_HEADERS.get(seat))
 
     if resp is None:
         print(f"::error::seat {seat} ({model}) produced no verdict — failing red (Seats Fail Loud).")
