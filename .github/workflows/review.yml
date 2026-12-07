@@ -281,10 +281,20 @@ jobs:
           import json, os, re
           marker = json.load(open("prior-marker.json"))
           since = marker["updated_at"]
-          write = {"OWNER", "MEMBER", "COLLABORATOR"}
+          # Effective permission, not author_association: MEMBER means org membership, which can be
+          # read-only. Each candidate is checked once against the API; a check that cannot be made
+          # (an error, a removed account) excludes that account's replies rather than trusting them.
+          import subprocess
+          allowed = {}
+          def can_write(login):
+              if login not in allowed:
+                  got = subprocess.run(["gh", "api", f"repos/{os.environ['REPO']}/collaborators/{login}/permission",
+                                        "--jq", ".permission"], capture_output=True, text=True)
+                  allowed[login] = got.returncode == 0 and got.stdout.strip() in ("admin", "maintain", "write")
+              return allowed[login]
           def human(c):
               u = c.get("user") or {}
-              return u.get("type") != "Bot" and c.get("author_association") in write
+              return u.get("type") != "Bot" and bool(u.get("login")) and can_write(u["login"])
           replies = []
           for kind, path, stamp in (("issue comment", "prior-issue-comments.json", "created_at"),
                                     ("review comment", "prior-review-comments.json", "created_at"),
@@ -320,6 +330,9 @@ jobs:
                      "current_head": os.environ["HEAD_SHA"], "delta_status": os.environ["DELTA_STATUS"],
                      "reviewed_at": since, "replies": replies},
                     open("ctx/prior.json", "w", encoding="utf-8"), indent=2)
+          refused = sorted(k for k, v in allowed.items() if not v)
+          if refused:
+              print(f"Replies left out (no write permission, or it could not be confirmed): {', '.join(refused)}")
           print(f"Prior round: head {os.environ['PRIOR_HEAD']}, {len(replies)} replies, "
                 f"{len(chunks)} changed files since, delta {os.environ['DELTA_STATUS']}.")
           PY
