@@ -59,7 +59,8 @@ import threading
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "seat"))
 import seat  # noqa: E402  (the production seat program)
 
-KEY_ENV = {"openai": "OPENAI_API_KEY", "xai": "XAI_API_KEY", "fireworks": "FIREWORKS_API_KEY"}
+KEY_ENV = {"openai": "OPENAI_API_KEY", "xai": "XAI_API_KEY", "fireworks": "FIREWORKS_API_KEY",
+           "openrouter": "OPENROUTER_API_KEY"}
 SETS = ("must-not-flag", "must-still-flag", "benign")
 
 # Policy-surface findings the epic aims to cut by half (tap#908 done-test item 3). Matched
@@ -404,7 +405,7 @@ def _run_seat(items, pack, stop):
             print(f"{c} {name} run {i}: interrupted earlier mid-call; re-sending (may be billed twice)", flush=True)
         os.makedirs(os.path.dirname(out), exist_ok=True)
         open(pending, "w").close()
-        resp = seat.call_vendor(url, payload, os.environ[KEY_ENV[name]])
+        resp = seat.call_vendor(url, payload, os.environ[KEY_ENV[name]], seat.EXTRA_HEADERS.get(name))
         record = {"seat": name, "model": model, "run": i, "pack": pack,
                   "request_sha256": request_key(url, payload)}
         if resp is None:
