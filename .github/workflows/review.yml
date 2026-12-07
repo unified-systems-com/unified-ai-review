@@ -259,6 +259,12 @@ jobs:
             echo "First round on #$PR_NUMBER: no earlier review to carry forward."
             exit 0
           fi
+          # A review whose screens found injection indicators is not carried forward: its text is
+          # what the screen flagged, and the next round reviews cold instead.
+          if jq -r '.body' prior-marker.json | grep -q 'INJECTION INDICATORS DETECTED'; then
+            echo "The earlier review was flagged for injection indicators; reviewing this push as a first round."
+            exit 0
+          fi
           prior_head=$(jq -r '.body' prior-marker.json | grep -o 'unified-ai-review:head=[0-9a-f]\{40\}' | head -1 | cut -d= -f2 || true)
           if [ "$prior_head" = "$HEAD_SHA" ]; then
             echo "The earlier review covered this same head; reviewing it as a first round."
@@ -308,13 +314,18 @@ jobs:
                                       "created_at": when, "kind": kind + where, "body": body})
           replies.sort(key=lambda r: r["created_at"])
           # The previous review's own text, one section per seat, as the comment job wrote it.
+          # Split only at the comment job's own section headings: a seat's findings use ### headings
+          # too ("### Medium — ..."), and splitting at every one cut a seat's section at its first finding.
           titles = {"Codex seat (OpenAI)": "openai", "Grok seat (xAI)": "xai"}
+          ends = [*titles, "Deterministic screens (no model)"]
+          bounds = sorted((m.start(), m.end(), m.group(1)) for m in
+                          re.finditer(r"^### (" + "|".join(map(re.escape, ends)) + r")[ \t]*$", marker["body"], flags=re.M))
           os.makedirs("ctx/prior", exist_ok=True)
-          parts = re.split(r"^### (.+)$", marker["body"], flags=re.M)
-          for title, text in zip(parts[1::2], parts[2::2]):
-              seat = titles.get(title.strip())
+          for i, (_, end, title) in enumerate(bounds):
+              seat = titles.get(title)
               if seat:
-                  open(f"ctx/prior/{seat}.md", "w", encoding="utf-8").write(text.strip() + "\n")
+                  stop = bounds[i + 1][0] if i + 1 < len(bounds) else len(marker["body"])
+                  open(f"ctx/prior/{seat}.md", "w", encoding="utf-8").write(marker["body"][end:stop].strip() + "\n")
           # The diff since the reviewed head, limited to the files this PR changes: a merge of
           # the base branch brings in the base's changes too, and those are not this PR's.
           files = set(json.load(open("prior-pr-files.json")))
