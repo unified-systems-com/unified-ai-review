@@ -1,0 +1,8 @@
+diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,2 +1,4 @@
+-old
++new
++naïve ✓
+ context
