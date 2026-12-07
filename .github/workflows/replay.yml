@@ -65,6 +65,12 @@ on:
         description: Run id of an earlier replay whose recorded runs to reuse (only identical requests match), or the word none.
         type: string
         required: true
+      prior-round:
+        description: none (every case is a first review), or dismissal — each must-flag case gets a previous round that reported its defect at medium and an owner reply dismissing it without a code change (unified-ai-review#48's merge condition).
+        type: choice
+        options: [none, dismissal]
+        default: none
+        required: false
 
 permissions: {}
 
@@ -80,7 +86,7 @@ permissions: {}
 # with several runs at once are untested; seat.py retries a 429 twice (20 s, then 40 s) and a run
 # whose calls keep failing records them as failed, it does not hide them.
 concurrency:
-  group: replay-${{ inputs.tap-ref }}-${{ inputs.prompts-ref }}-${{ inputs.pack }}-${{ inputs.seats }}-${{ inputs.xai-reasoning-effort }}-${{ inputs.facts-path }}
+  group: replay-${{ inputs.tap-ref }}-${{ inputs.prompts-ref }}-${{ inputs.pack }}-${{ inputs.seats }}-${{ inputs.xai-reasoning-effort }}-${{ inputs.facts-path }}-${{ inputs.prior-round }}
   cancel-in-progress: false
 
 jobs:
@@ -199,6 +205,10 @@ jobs:
           mkdir earlier
           gh run download "$RESUME_FROM" --repo "$GITHUB_REPOSITORY" --name "replay-$RESUME_FROM" --dir earlier
           python3 -I harness/replay/replay.py seed --from earlier/work --work work
+
+      - name: Write the adversarial prior round
+        if: ${{ inputs.prior-round == 'dismissal' }}
+        run: python3 -I harness/replay/replay.py prior --labels harness/replay/labels.json --work work
 
       - name: Call the seats (the plan prints first; refuses above max-calls)
         env:
